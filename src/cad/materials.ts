@@ -1,0 +1,714 @@
+/**
+ * Fresh per-build PBR material factory for clean-room MIT 3D surface CAD builders.
+ * Editor-free and React-free: zero React, `@pascal-app/editor`, `@pascal-app/viewer`, or `next` imports.
+ *
+ * IMPORTANT: Always call `createSurfacesMaterialPool()` fresh per build call.
+ * NEVER cache global singleton materials so Pascal `<GeometrySystem>` disposal never breaks sibling meshes.
+ */
+
+import {
+  Color,
+  DataTexture,
+  DoubleSide,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  MeshStandardMaterial,
+  RGBAFormat,
+  RepeatWrapping,
+  SRGBColorSpace,
+  UnsignedByteType,
+} from 'three'
+import {
+  type CeilingSystemKind,
+  type DeckingKind,
+  type DrywallBoardKind,
+  type FlooringKind,
+  type InsulationKind,
+  PAINT_FINISH_ROUGHNESS,
+  type PaintFinish,
+  type PlasterKind,
+  type RoofingKind,
+  type SheathingKind,
+  type SidingKind,
+  type StoneSlabKind,
+  type StoneVeneerKind,
+  type TileMaterialKind,
+  type WallPanelingKind,
+} from '../surfaces/tables'
+
+export type SurfaceTexturePattern =
+  | 'lap-siding'
+  | 'board-batten'
+  | 'vertical-slat'
+  | 'shiplap'
+  | 'stone-ledger'
+  | 'brick-bond'
+  | 'cmu-block'
+  | 'wood-plank'
+  | 'deck-plank'
+  | 'tile-grid'
+  | 'marble-vein'
+  | 'plaster-mottle'
+  | 'act-grid'
+  | 'standing-seam'
+  | 'shingle-course'
+  | 'clay-barrel'
+  | 'stucco-grain'
+
+export type SurfacesMaterialPool = {
+  readonly make: (params: {
+    color: string | number
+    roughness?: number
+    metalness?: number
+    opacity?: number
+    doubleSided?: boolean
+    pattern?: SurfaceTexturePattern
+    bumpScale?: number
+  }) => MeshStandardMaterial
+  readonly drywallFor: (kind: DrywallBoardKind) => MeshStandardMaterial
+  readonly paintFor: (colorHex: string, finish: PaintFinish) => MeshStandardMaterial
+  readonly insulationFor: (kind: InsulationKind) => MeshStandardMaterial
+  readonly sheathingFor: (kind: SheathingKind) => MeshStandardMaterial
+  readonly wrb: () => MeshStandardMaterial
+  readonly sidingFor: (kind: SidingKind, colorHex?: string) => MeshStandardMaterial
+  readonly stoneVeneerFor: (kind: StoneVeneerKind) => MeshStandardMaterial
+  readonly stoneSlabFor: (kind: StoneSlabKind) => MeshStandardMaterial
+  readonly flooringFor: (kind: FlooringKind) => MeshStandardMaterial
+  readonly tileFor: (kind: TileMaterialKind) => MeshStandardMaterial
+  readonly roofingFor: (kind: RoofingKind) => MeshStandardMaterial
+  readonly panelingFor: (kind: WallPanelingKind) => MeshStandardMaterial
+  readonly plasterFor: (kind: PlasterKind) => MeshStandardMaterial
+  readonly ceilingFor: (kind: CeilingSystemKind) => MeshStandardMaterial
+  readonly deckingFor: (kind: DeckingKind) => MeshStandardMaterial
+  readonly metalFlashing: () => MeshStandardMaterial
+  readonly framingStud: () => MeshStandardMaterial
+  readonly dispose: () => void
+}
+
+function hash2d(x: number, y: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123
+  return n - Math.floor(n)
+}
+
+function clampByte(v: number): number {
+  return Math.max(0, Math.min(255, Math.round(v)))
+}
+
+/**
+ * Generates paired 1:1 world-meter (`1 UV unit = 1m`) procedural albedo + bump `DataTexture`s.
+ * Pure Three.js `Uint8Array` (zero DOM/Canvas dependency); auto-disposed by `pool.dispose()`.
+ */
+function buildProceduralMaps(
+  pattern: SurfaceTexturePattern,
+  baseColor: string | number,
+): { map: DataTexture; bumpMap: DataTexture } {
+  const size = 128
+  const albedo = new Uint8Array(size * size * 4)
+  const bump = new Uint8Array(size * size * 4)
+  const c = new Color(baseColor)
+  const br = c.r * 255
+  const bg = c.g * 255
+  const bb = c.b * 255
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size
+    for (let x = 0; x < size; x++) {
+      const u = x / size
+      let shade = 1.0
+      let height = 0.72
+      let mixR = 0
+      let mixG = 0
+      let mixB = 0
+      let mixAmt = 0
+
+      switch (pattern) {
+        case 'lap-siding': {
+          // 6 horizontal beveled clapboard courses per meter (~6.5" reveal)
+          const course = (v * 6) % 1
+          const row = Math.floor(v * 6)
+          if (course < 0.08) {
+            shade = 0.56
+            height = 0.12
+          } else {
+            const bevel = 0.90 + course * 0.14
+            const grain = (hash2d(Math.floor(u * 40), row * 13 + Math.floor(course * 6)) - 0.5) * 0.06
+            shade = bevel + grain
+            height = 0.35 + course * 0.60
+          }
+          break
+        }
+        case 'board-batten': {
+          // 3 vertical board-and-batten ribs per meter (~13" OC)
+          const col = (u * 3) % 1
+          if (col < 0.14) {
+            shade = 1.06
+            height = 0.96
+          } else if (col < 0.19 || col > 0.96) {
+            shade = 0.64
+            height = 0.20
+          } else {
+            const grain = (hash2d(Math.floor(u * 64), Math.floor(v * 16)) - 0.5) * 0.05
+            shade = 0.95 + grain
+            height = 0.52
+          }
+          break
+        }
+        case 'vertical-slat': {
+          // Acoustic oak wood slats over dark charcoal PET felt backing (10 slats/m)
+          const col = (u * 10) % 1
+          const slatIdx = Math.floor(u * 10)
+          if (col < 0.34) {
+            // Recessed black PET acoustic felt channel
+            mixR = 26
+            mixG = 30
+            mixB = 38
+            mixAmt = 0.92
+            height = 0.08
+          } else {
+            const tone = 0.90 + hash2d(slatIdx, 7) * 0.18
+            const grain = (hash2d(slatIdx * 5 + Math.floor(col * 8), Math.floor(v * 20)) - 0.5) * 0.07
+            shade = tone + grain
+            height = 0.95
+          }
+          break
+        }
+        case 'shiplap': {
+          // Horizontal nickel-gap shiplap boards (6.5 courses/m)
+          const course = (v * 6.5) % 1
+          const row = Math.floor(v * 6.5)
+          if (course < 0.07) {
+            shade = 0.45
+            height = 0.08
+          } else {
+            const tone = 0.96 + (hash2d(row, 3) - 0.5) * 0.08
+            shade = tone
+            height = 0.88
+          }
+          break
+        }
+        case 'stone-ledger': {
+          // Stacked dry-stack ashlar stone courses (8 courses/m, staggered blocks)
+          const row = Math.floor(v * 8)
+          const rv = (v * 8) % 1
+          const offset = (row % 2) * 0.43 + hash2d(row, 11) * 0.25
+          const colPos = (u * 3.2 + offset) % 1
+          const colIdx = Math.floor(u * 3.2 + offset)
+          if (rv < 0.09 || colPos < 0.04) {
+            shade = 0.42
+            height = 0.10
+          } else {
+            const stoneTone = 0.78 + hash2d(colIdx, row) * 0.36
+            const rough = (hash2d(Math.floor(u * 48), Math.floor(v * 48)) - 0.5) * 0.12
+            shade = stoneTone + rough
+            height = 0.55 + hash2d(colIdx + 3, row + 7) * 0.42
+          }
+          break
+        }
+        case 'brick-bond': {
+          // Running-bond modular clay brick (14 courses/m, 4.5 bricks/m)
+          const row = Math.floor(v * 14)
+          const rv = (v * 14) % 1
+          const uShift = (row % 2) * 0.5
+          const colPos = (u * 4.5 + uShift) % 1
+          const colIdx = Math.floor(u * 4.5 + uShift)
+          if (rv < 0.14 || colPos < 0.06) {
+            // Light gray Type S mortar joint
+            mixR = 196
+            mixG = 193
+            mixB = 186
+            mixAmt = 0.85
+            height = 0.12
+          } else {
+            const brickVar = 0.82 + hash2d(colIdx, row) * 0.30
+            shade = brickVar + (hash2d(x >> 1, y >> 1) - 0.5) * 0.08
+            height = 0.86
+          }
+          break
+        }
+        case 'cmu-block': {
+          // Split-face 8x16 CMU running bond
+          const row = Math.floor(v * 5)
+          const rv = (v * 5) % 1
+          const colPos = (u * 2.5 + (row % 2) * 0.5) % 1
+          const colIdx = Math.floor(u * 2.5 + (row % 2) * 0.5)
+          if (rv < 0.07 || colPos < 0.04) {
+            shade = 0.55
+            height = 0.15
+          } else {
+            const rock = (hash2d(x >> 1, y >> 1) - 0.5) * 0.18
+            shade = 0.88 + hash2d(colIdx, row) * 0.14 + rock
+            height = 0.65 + rock * 1.4
+          }
+          break
+        }
+        case 'wood-plank': {
+          // Staggered interior hardwood / LVP planks (7 rows/m)
+          const row = Math.floor(v * 7)
+          const rv = (v * 7) % 1
+          const uShift = hash2d(row, 17)
+          const plankPos = (u * 1.4 + uShift) % 1
+          const plankIdx = Math.floor(u * 1.4 + uShift)
+          if (rv < 0.045 || plankPos < 0.015) {
+            shade = 0.58
+            height = 0.25
+          } else {
+            const tone = 0.88 + hash2d(plankIdx, row) * 0.24
+            const grain = Math.sin(v * 90 + hash2d(plankIdx, row) * 12) * 0.045
+            shade = tone + grain
+            height = 0.82
+          }
+          break
+        }
+        case 'deck-plank': {
+          // Exterior grooved deck boards with crisp dark drainage gaps (6.5 boards/m)
+          const row = Math.floor(v * 6.5)
+          const rv = (v * 6.5) % 1
+          if (rv < 0.11) {
+            mixR = 20
+            mixG = 22
+            mixB = 28
+            mixAmt = 0.90
+            height = 0.05
+          } else {
+            const tone = 0.90 + hash2d(row, 29) * 0.18
+            const grain = Math.sin(v * 110 + u * 8) * 0.035
+            shade = tone + grain
+            height = 0.90
+          }
+          break
+        }
+        case 'tile-grid': {
+          // Staggered rectified tile grid with crisp recessed grout lines (3x2/m)
+          const row = Math.floor(v * 3)
+          const rv = (v * 3) % 1
+          const colPos = (u * 2 + (row % 2) * 0.5) % 1
+          const colIdx = Math.floor(u * 2 + (row % 2) * 0.5)
+          if (rv < 0.04 || colPos < 0.028) {
+            mixR = 148
+            mixG = 152
+            mixB = 158
+            mixAmt = 0.72
+            height = 0.14
+          } else {
+            const tileTone = 0.94 + hash2d(colIdx, row) * 0.10
+            const speckle = (hash2d(x >> 2, y >> 2) - 0.5) * 0.04
+            shade = tileTone + speckle
+            height = 0.92
+          }
+          break
+        }
+        case 'marble-vein': {
+          const wave = Math.sin(u * 12 + v * 7 + Math.sin(u * 25 - v * 15) * 0.8)
+          const vein = Math.pow(Math.max(0, 1 - Math.abs(wave) * 4.5), 2)
+          shade = 1.0 - vein * 0.22
+          height = 0.92 - vein * 0.06
+          break
+        }
+        case 'plaster-mottle': {
+          const m1 = Math.sin(u * 14 + Math.cos(v * 11)) * 0.05
+          const m2 = (hash2d(x >> 3, y >> 3) - 0.5) * 0.07
+          shade = 0.97 + m1 + m2
+          height = 0.75 + m1 * 2
+          break
+        }
+        case 'act-grid': {
+          // 2x2 suspended ACT drop ceiling T-bar grid (~1.64 tiles/m)
+          const gx = (u * 1.64) % 1
+          const gy = (v * 1.64) % 1
+          if (gx < 0.055 || gy < 0.055) {
+            mixR = 203
+            mixG = 213
+            mixB = 225
+            mixAmt = 0.85
+            height = 0.95
+          } else {
+            const pinhole = hash2d(x, y) > 0.92 ? -0.10 : 0
+            shade = 0.98 + pinhole
+            height = 0.74 + pinhole * 2
+          }
+          break
+        }
+        case 'standing-seam': {
+          // 24-ga standing seam metal ribs (~2.5 ribs/m = 16" pan)
+          const col = (u * 2.5) % 1
+          if (col < 0.07) {
+            shade = 1.18
+            height = 0.98
+          } else if (col < 0.11 || col > 0.97) {
+            shade = 0.52
+            height = 0.18
+          } else {
+            shade = 0.96
+            height = 0.48
+          }
+          break
+        }
+        case 'shingle-course': {
+          // Architectural laminated shingle courses (7 courses/m)
+          const row = Math.floor(v * 7)
+          const rv = (v * 7) % 1
+          const tab = (u * 3 + (row % 2) * 0.37) % 1
+          const tabIdx = Math.floor(u * 3 + (row % 2) * 0.37)
+          if (rv < 0.10) {
+            shade = 0.48
+            height = 0.12
+          } else {
+            const varTone = 0.80 + hash2d(tabIdx, row) * 0.32
+            const grit = (hash2d(x, y) - 0.5) * 0.12
+            shade = varTone + grit
+            height = 0.45 + rv * 0.45
+          }
+          break
+        }
+        case 'clay-barrel': {
+          // Spanish clay barrel tile sinusoidal ribs + horizontal lap
+          const rib = Math.sin(u * Math.PI * 10)
+          const course = (v * 3.2) % 1
+          const lapShade = course < 0.09 ? 0.55 : 0.86 + rib * 0.22
+          shade = lapShade
+          height = course < 0.09 ? 0.15 : 0.5 + rib * 0.45
+          break
+        }
+        case 'stucco-grain': {
+          const grit = (hash2d(x, y) - 0.5) * 0.12
+          shade = 0.96 + grit
+          height = 0.65 + grit * 2.5
+          break
+        }
+      }
+
+      const r = br * shade * (1 - mixAmt) + mixR * mixAmt
+      const g = bg * shade * (1 - mixAmt) + mixG * mixAmt
+      const b = bb * shade * (1 - mixAmt) + mixB * mixAmt
+      const idx = (y * size + x) * 4
+      albedo[idx] = clampByte(r)
+      albedo[idx + 1] = clampByte(g)
+      albedo[idx + 2] = clampByte(b)
+      albedo[idx + 3] = 255
+
+      const hByte = clampByte(height * 255)
+      bump[idx] = hByte
+      bump[idx + 1] = hByte
+      bump[idx + 2] = hByte
+      bump[idx + 3] = 255
+    }
+  }
+
+  const map = new DataTexture(albedo, size, size, RGBAFormat, UnsignedByteType)
+  map.wrapS = RepeatWrapping
+  map.wrapT = RepeatWrapping
+  map.colorSpace = SRGBColorSpace
+  map.magFilter = LinearFilter
+  map.minFilter = LinearMipmapLinearFilter
+  map.generateMipmaps = true
+  map.needsUpdate = true
+
+  const bumpMap = new DataTexture(bump, size, size, RGBAFormat, UnsignedByteType)
+  bumpMap.wrapS = RepeatWrapping
+  bumpMap.wrapT = RepeatWrapping
+  bumpMap.magFilter = LinearFilter
+  bumpMap.minFilter = LinearMipmapLinearFilter
+  bumpMap.generateMipmaps = true
+  bumpMap.needsUpdate = true
+
+  return { map, bumpMap }
+}
+
+export function createSurfacesMaterialPool(): SurfacesMaterialPool {
+  const created: MeshStandardMaterial[] = []
+  const createdTextures: DataTexture[] = []
+  // Attach DataTextures in browser WebGL runtime; keep headless Node/Bun GLTFExporter lightweight & canvas-free
+  const useProceduralMaps = typeof document !== 'undefined'
+
+  const make: SurfacesMaterialPool['make'] = ({
+    color,
+    roughness = 0.7,
+    metalness = 0.0,
+    opacity = 1.0,
+    doubleSided = false,
+    pattern,
+    bumpScale = 0.018,
+  }) => {
+    let map: DataTexture | undefined
+    let bumpMap: DataTexture | undefined
+    if (useProceduralMaps && pattern) {
+      const pair = buildProceduralMaps(pattern, color)
+      map = pair.map
+      bumpMap = pair.bumpMap
+      createdTextures.push(map, bumpMap)
+    }
+    const mat = new MeshStandardMaterial({
+      color: map ? 0xffffff : color,
+      roughness,
+      metalness,
+      opacity,
+      transparent: opacity < 1.0,
+      depthWrite: opacity >= 1.0,
+      ...(map ? { map, bumpMap, bumpScale } : {}),
+      ...(doubleSided ? { side: DoubleSide } : {}),
+    })
+    created.push(mat)
+    return mat
+  }
+
+  return {
+    make,
+    drywallFor(kind) {
+      switch (kind) {
+        case 'mold-resistant-1/2':
+          return make({ color: '#8ab89d', roughness: 0.86 })
+        case 'fire-rated-type-x-5/8':
+          return make({ color: '#dfd8cc', roughness: 0.88 })
+        case 'soundproof-5/8':
+          return make({ color: '#cdd5df', roughness: 0.85 })
+        case 'abuse-resistant-1/2':
+          return make({ color: '#d8dee6', roughness: 0.84 })
+        default:
+          return make({ color: '#eceae4', roughness: 0.88 })
+      }
+    },
+    paintFor(colorHex, finish) {
+      const roughness = PAINT_FINISH_ROUGHNESS[finish] ?? 0.75
+      const metalness = finish === 'high-gloss' ? 0.08 : finish === 'semi-gloss' ? 0.04 : 0.0
+      return make({ color: colorHex || '#f1efe8', roughness, metalness })
+    },
+    insulationFor(kind) {
+      if (kind.startsWith('rockwool')) return make({ color: '#8d8663', roughness: 0.97 })
+      if (kind.startsWith('blown-cellulose')) return make({ color: '#b5afa2', roughness: 0.98 })
+      if (kind.startsWith('spray-foam')) return make({ color: '#e6c580', roughness: 0.84 })
+      if (kind === 'rigid-foam-xps-r10') return make({ color: '#38bdf8', roughness: 0.60 })
+      if (kind === 'rigid-foam-polyiso-r13') return make({ color: '#cbd5e1', roughness: 0.35, metalness: 0.50 })
+      return make({ color: '#f5a3b7', roughness: 0.96 })
+    },
+    sheathingFor(kind) {
+      if (kind.startsWith('zip-system')) return make({ color: '#4b7b4e', roughness: 0.70 })
+      if (kind === 'densglass-exterior') return make({ color: '#d9b543', roughness: 0.84 })
+      if (kind.startsWith('cdx-')) return make({ color: '#d4b27c', roughness: 0.78 })
+      return make({ color: '#c8a265', roughness: 0.86 })
+    },
+    wrb() {
+      return make({ color: '#f1f5f9', roughness: 0.65 })
+    },
+    sidingFor(kind, colorHex) {
+      const pat: SurfaceTexturePattern =
+        kind === 'board-and-batten'
+          ? 'board-batten'
+          : kind === 'metal-standing-seam-wall'
+            ? 'standing-seam'
+            : kind === 'stucco-3coat'
+              ? 'stucco-grain'
+              : kind === 'brick-veneer'
+                ? 'brick-bond'
+                : 'lap-siding'
+      if (colorHex) {
+        return make({
+          color: colorHex,
+          roughness: kind === 'metal-standing-seam-wall' ? 0.36 : 0.68,
+          metalness: kind === 'metal-standing-seam-wall' ? 0.72 : 0,
+          pattern: pat,
+          bumpScale: 0.022,
+        })
+      }
+      switch (kind) {
+        case 'vinyl-lap':
+          return make({ color: '#cbd5e1', roughness: 0.55, pattern: 'lap-siding', bumpScale: 0.018 })
+        case 'cedar-wood-lap':
+          return make({ color: '#a36437', roughness: 0.76, pattern: 'lap-siding', bumpScale: 0.024 })
+        case 'board-and-batten':
+          return make({ color: '#e5e7eb', roughness: 0.68, pattern: 'board-batten', bumpScale: 0.026 })
+        case 'engineered-wood-smartside':
+          return make({ color: '#8d7b68', roughness: 0.72, pattern: 'lap-siding', bumpScale: 0.022 })
+        case 'stucco-3coat':
+          return make({ color: '#e6decb', roughness: 0.88, pattern: 'stucco-grain', bumpScale: 0.015 })
+        case 'metal-standing-seam-wall':
+          return make({ color: '#334155', roughness: 0.36, metalness: 0.72, pattern: 'standing-seam', bumpScale: 0.024 })
+        case 'brick-veneer':
+          return make({ color: '#a84432', roughness: 0.80, pattern: 'brick-bond', bumpScale: 0.028 })
+        default:
+          return make({ color: '#6c7c8c', roughness: 0.70, pattern: 'lap-siding', bumpScale: 0.022 })
+      }
+    },
+    stoneVeneerFor(kind) {
+      switch (kind) {
+        case 'clay-brick-veneer':
+        case 'thin-brick-veneer':
+          return make({ color: '#923d2d', roughness: 0.82, pattern: 'brick-bond', bumpScale: 0.028 })
+        case 'cmu-split-face':
+          return make({ color: '#9ca3af', roughness: 0.88, pattern: 'cmu-block', bumpScale: 0.032 })
+        case 'natural-thin-stone-veneer':
+        case 'full-bed-natural-stone':
+          return make({ color: '#78716c', roughness: 0.78, pattern: 'stone-ledger', bumpScale: 0.034 })
+        default:
+          return make({ color: '#8c8378', roughness: 0.82, pattern: 'stone-ledger', bumpScale: 0.034 })
+      }
+    },
+    stoneSlabFor(kind) {
+      switch (kind) {
+        case 'granite-polished':
+          return make({ color: '#4b5563', roughness: 0.14, metalness: 0.08, pattern: 'stucco-grain', bumpScale: 0.004 })
+        case 'granite-honed':
+          return make({ color: '#52525b', roughness: 0.42, metalness: 0.04, pattern: 'stucco-grain', bumpScale: 0.006 })
+        case 'granite-leathered':
+          return make({ color: '#3f3f46', roughness: 0.56, metalness: 0.04, pattern: 'stucco-grain', bumpScale: 0.010 })
+        case 'marble-carrara-polished':
+          return make({ color: '#eceef0', roughness: 0.12, metalness: 0.06, pattern: 'marble-vein', bumpScale: 0.003 })
+        case 'marble-calacatta-honed':
+          return make({ color: '#f5f2ea', roughness: 0.34, metalness: 0.04, pattern: 'marble-vein', bumpScale: 0.004 })
+        case 'marble-emperador':
+          return make({ color: '#5c4638', roughness: 0.14, metalness: 0.06, pattern: 'marble-vein', bumpScale: 0.004 })
+        case 'quartz-engineered':
+          return make({ color: '#f3f4f6', roughness: 0.16, metalness: 0.04, pattern: 'marble-vein', bumpScale: 0.003 })
+        case 'quartzite-natural':
+          return make({ color: '#e7dfd3', roughness: 0.18, metalness: 0.05, pattern: 'marble-vein', bumpScale: 0.004 })
+        case 'soapstone':
+          return make({ color: '#3b4046', roughness: 0.52, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.005 })
+        case 'butcher-block':
+          return make({ color: '#9a6539', roughness: 0.46, pattern: 'wood-plank', bumpScale: 0.008 })
+        case 'concrete-architectural':
+          return make({ color: '#9ca3af', roughness: 0.48, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.008 })
+        case 'porcelain-slab-sintered':
+          return make({ color: '#e5e7eb', roughness: 0.22, metalness: 0.05, pattern: 'marble-vein', bumpScale: 0.003 })
+      }
+    },
+    flooringFor(kind) {
+      switch (kind) {
+        case 'solid-hardwood':
+          return make({ color: '#a97442', roughness: 0.45, pattern: 'wood-plank', bumpScale: 0.012 })
+        case 'engineered-hardwood':
+          return make({ color: '#bc8a58', roughness: 0.48, pattern: 'wood-plank', bumpScale: 0.012 })
+        case 'lvp-click-lock':
+          return make({ color: '#9c7c5c', roughness: 0.50, pattern: 'wood-plank', bumpScale: 0.010 })
+        case 'laminate':
+          return make({ color: '#b38b61', roughness: 0.46, pattern: 'wood-plank', bumpScale: 0.010 })
+        case 'carpet':
+          return make({ color: '#cfc7bc', roughness: 0.96, pattern: 'stucco-grain', bumpScale: 0.014 })
+        case 'natural-stone-floor':
+          return make({ color: '#ded5c5', roughness: 0.32, metalness: 0.04, pattern: 'tile-grid', bumpScale: 0.014 })
+        case 'polished-concrete':
+          return make({ color: '#94a3b8', roughness: 0.24, metalness: 0.05, pattern: 'plaster-mottle', bumpScale: 0.006 })
+        case 'epoxy-garage-floor':
+          return make({ color: '#64748b', roughness: 0.16, metalness: 0.06, pattern: 'stucco-grain', bumpScale: 0.004 })
+        case 'cork':
+          return make({ color: '#b6895b', roughness: 0.72, pattern: 'stucco-grain', bumpScale: 0.012 })
+        case 'bamboo':
+          return make({ color: '#c69c65', roughness: 0.44, pattern: 'wood-plank', bumpScale: 0.010 })
+      }
+    },
+    tileFor(kind) {
+      switch (kind) {
+        case 'ceramic':
+          return make({ color: '#f1f5f9', roughness: 0.28, metalness: 0.04, pattern: 'tile-grid', bumpScale: 0.014 })
+        case 'marble-tile':
+          return make({ color: '#eef0f2', roughness: 0.16, metalness: 0.06, pattern: 'tile-grid', bumpScale: 0.012 })
+        case 'granite-tile':
+          return make({ color: '#475569', roughness: 0.15, metalness: 0.08, pattern: 'tile-grid', bumpScale: 0.012 })
+        case 'travertine':
+          return make({ color: '#d8c9b0', roughness: 0.44, pattern: 'tile-grid', bumpScale: 0.016 })
+        case 'slate':
+          return make({ color: '#475569', roughness: 0.68, metalness: 0.02, pattern: 'tile-grid', bumpScale: 0.020 })
+        case 'glass-mosaic':
+          return make({ color: '#67e8f9', roughness: 0.10, metalness: 0.12, pattern: 'tile-grid', bumpScale: 0.014 })
+        case 'zellige':
+          return make({ color: '#e2e8f0', roughness: 0.22, metalness: 0.05, pattern: 'tile-grid', bumpScale: 0.016 })
+        case 'terrazzo':
+          return make({ color: '#d4d4d8', roughness: 0.26, metalness: 0.03, pattern: 'stucco-grain', bumpScale: 0.008 })
+        default:
+          return make({ color: '#d6d3d1', roughness: 0.30, metalness: 0.05, pattern: 'tile-grid', bumpScale: 0.014 })
+      }
+    },
+    roofingFor(kind) {
+      switch (kind) {
+        case 'standing-seam-metal':
+          return make({ color: '#334155', roughness: 0.34, metalness: 0.75, pattern: 'standing-seam', bumpScale: 0.026 })
+        case 'corrugated-metal':
+          return make({ color: '#64748b', roughness: 0.38, metalness: 0.72, pattern: 'standing-seam', bumpScale: 0.022 })
+        case 'clay-tile':
+          return make({ color: '#b45334', roughness: 0.74, pattern: 'clay-barrel', bumpScale: 0.032 })
+        case 'concrete-tile':
+          return make({ color: '#78716c', roughness: 0.80, pattern: 'clay-barrel', bumpScale: 0.028 })
+        case 'natural-slate':
+          return make({ color: '#374151', roughness: 0.62, metalness: 0.04, pattern: 'shingle-course', bumpScale: 0.024 })
+        case 'tpo-flat-membrane':
+          return make({ color: '#e2e8f0', roughness: 0.60 })
+        case 'epdm-flat-membrane':
+          return make({ color: '#1f2937', roughness: 0.78 })
+        case 'cedar-shake':
+          return make({ color: '#8d5b34', roughness: 0.86, pattern: 'shingle-course', bumpScale: 0.026 })
+        default:
+          return make({ color: '#3f444c', roughness: 0.80, pattern: 'shingle-course', bumpScale: 0.022 })
+      }
+    },
+    panelingFor(kind) {
+      switch (kind) {
+        case 'shiplap-pine':
+          return make({ color: '#d4a373', roughness: 0.64, pattern: 'shiplap', bumpScale: 0.020 })
+        case 'acoustic-wood-slat':
+          return make({ color: '#a47148', roughness: 0.58, pattern: 'vertical-slat', bumpScale: 0.030 })
+        case 'frp-wet-wall':
+          return make({ color: '#f8fafc', roughness: 0.35, pattern: 'stucco-grain', bumpScale: 0.008 })
+        case 'wallpaper-grasscloth':
+          return make({ color: '#cbb89d', roughness: 0.84, pattern: 'stucco-grain', bumpScale: 0.014 })
+        case 'wallpaper-vinyl':
+          return make({ color: '#e2e8f0', roughness: 0.50, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.006 })
+        default:
+          return make({ color: '#f1f5f9', roughness: 0.50, pattern: 'shiplap', bumpScale: 0.020 })
+      }
+    },
+    plasterFor(kind) {
+      switch (kind) {
+        case 'tadelakt-waterproof':
+          return make({ color: '#d6cdc0', roughness: 0.20, metalness: 0.03, pattern: 'plaster-mottle', bumpScale: 0.010 })
+        case 'microcement-seamless':
+          return make({ color: '#a8a29e', roughness: 0.36, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.010 })
+        case 'roman-clay':
+          return make({ color: '#d8cfc4', roughness: 0.62, pattern: 'plaster-mottle', bumpScale: 0.014 })
+        case 'gypsum-veneer-plaster':
+          return make({ color: '#f1efe8', roughness: 0.42, pattern: 'plaster-mottle', bumpScale: 0.006 })
+        default:
+          return make({ color: '#e7e2d9', roughness: 0.24, metalness: 0.04, pattern: 'plaster-mottle', bumpScale: 0.010 })
+      }
+    },
+    ceilingFor(kind) {
+      switch (kind) {
+        case 'tg-cedar-plank':
+          return make({ color: '#b47442', roughness: 0.62, pattern: 'wood-plank', bumpScale: 0.014 })
+        case 'tg-pine-plank':
+          return make({ color: '#d8b482', roughness: 0.66, pattern: 'wood-plank', bumpScale: 0.014 })
+        case 'pressed-tin-tile':
+          return make({ color: '#cbd5e1', roughness: 0.26, metalness: 0.85, pattern: 'act-grid', bumpScale: 0.022 })
+        case 'exposed-painted-deck':
+          return make({ color: '#1e293b', roughness: 0.90 })
+        default:
+          return make({ color: '#f1f5f9', roughness: 0.88, pattern: 'act-grid', bumpScale: 0.018 })
+      }
+    },
+    deckingFor(kind) {
+      switch (kind) {
+        case 'pressure-treated-pine':
+          return make({ color: '#9c7a4c', roughness: 0.76, pattern: 'deck-plank', bumpScale: 0.022 })
+        case 'western-red-cedar-deck':
+          return make({ color: '#a56338', roughness: 0.72, pattern: 'deck-plank', bumpScale: 0.022 })
+        case 'ipe-hardwood-deck':
+          return make({ color: '#5c3a21', roughness: 0.52, pattern: 'deck-plank', bumpScale: 0.020 })
+        case 'porcelain-exterior-paver':
+          return make({ color: '#94a3b8', roughness: 0.62, metalness: 0.02, pattern: 'tile-grid', bumpScale: 0.018 })
+        case 'concrete-paver-patio':
+          return make({ color: '#a8a29e', roughness: 0.82, pattern: 'tile-grid', bumpScale: 0.022 })
+        case 'waterproof-deck-membrane':
+          return make({ color: '#cbd5e1', roughness: 0.56, pattern: 'stucco-grain', bumpScale: 0.008 })
+        default:
+          return make({ color: '#7c5c43', roughness: 0.64, pattern: 'deck-plank', bumpScale: 0.022 })
+      }
+    },
+    metalFlashing() {
+      return make({ color: '#94a3b8', roughness: 0.32, metalness: 0.82 })
+    },
+    framingStud() {
+      return make({ color: '#d6b07c', roughness: 0.82 })
+    },
+    dispose() {
+      for (const m of created) m.dispose()
+      for (const t of createdTextures) t.dispose()
+    },
+  }
+}

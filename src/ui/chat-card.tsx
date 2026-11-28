@@ -1,0 +1,65 @@
+'use client'
+
+/**
+ * Persisted ChatToolCard for `krusch:surfaces` (`PluginChatExtension`).
+ */
+
+import type { ChatToolCardProps } from '@pascal-app/editor'
+import { SURFACES_SCHEDULE_VIEW_ID } from './surfaces-panel'
+
+export default function SurfacesChatCard({ toolName, output, state, actions }: ChatToolCardProps) {
+  const data = output?.data as Record<string, unknown> | undefined
+  const summary = typeof data?.summary === 'string' ? data.summary : null
+  const bom = data?.bom as { grandTotalUsd?: number; totalLaborHours?: number; lines?: unknown[] } | undefined
+  const audit = data?.audit as { errorCount?: number; warningCount?: number; passed?: boolean } | undefined
+  const nodeId = typeof data?.nodeId === 'string' ? data.nodeId : null
+
+  return (
+    <div
+      style={{
+        padding: 10,
+        borderRadius: 8,
+        border: '1px solid var(--border, rgba(255,255,255,0.16))',
+        fontSize: 12,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600 }}>
+        <span>{toolName}</span>
+        <span style={{ fontSize: 11, opacity: 0.75 }}>{state}</span>
+      </div>
+      {output?.text && <div style={{ opacity: 0.85 }}>{output.text}</div>}
+      {summary && <div style={{ fontSize: 11 }}>{summary}</div>}
+      {audit && (
+        <div style={{ fontSize: 11 }}>
+          <strong>Code Audit:</strong> {audit.passed ? 'PASSED (0 errors)' : `${audit.errorCount ?? 0} error(s), ${audit.warningCount ?? 0} warning(s)`}
+        </div>
+      )}
+      {bom && typeof bom.grandTotalUsd === 'number' && (
+        <div style={{ fontSize: 11 }}>
+          <strong>Estimated Surfaces BOM:</strong> ${bom.grandTotalUsd.toLocaleString(undefined, { minimumFractionDigits: 2 })} ({bom.totalLaborHours ?? 0} hrs)
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 8 }}>
+        {nodeId && (
+          <button
+            type="button"
+            onClick={() => actions.select([nodeId])}
+            style={{ background: 'transparent', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: 11, padding: 0 }}
+          >
+            Select Node
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => actions.openView(SURFACES_SCHEDULE_VIEW_ID)}
+          style={{ background: 'transparent', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: 11, padding: 0 }}
+        >
+          Open Surfaces Schedule
+        </button>
+      </div>
+    </div>
+  )
+}

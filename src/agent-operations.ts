@@ -1,0 +1,472 @@
+/**
+ * Pure Agent Operations (`@kruschdev/pascal-plugin-surfaces/agent-operations`).
+ * Runs identically in Pascal's MCP server, detached scene runtime, or live editor tab
+ * in a single undo step (`DECISIONS.md` E-016 & E-018).
+ */
+
+import type { AnyNode } from '@pascal-app/core'
+import type { AgentContext, AgentOperations, SceneNodes } from '@pascal-app/core/agent-operations'
+import { refuse } from '@pascal-app/core/agent-tools'
+import { type SurfaceAuditResult, auditSceneSurfaces } from './surfaces/audit'
+import { type SurfacesAutoPopulateOptions, planSurfacesAutoPopulate } from './surfaces/autopopulate'
+import { extractBuildingSurfaceAnatomy } from './surfaces/geometry'
+import { type SurfacesBomResult, buildSurfacesBom, formatSurfacesBomCsv } from './surfaces/pricing'
+import type { MaterialRule, SurfaceJobRecipe } from './surfaces/recipes'
+import { type SurfacesSchedule, buildSurfacesSchedule, formatSurfacesScheduleCsv } from './surfaces/schedule'
+import type { ClimateZone, SceneNodeLike, SurfaceDomain, SurfaceSubstrate } from './surfaces/tables'
+
+function asRecord(nodes: SceneNodes): Readonly<Record<string, SceneNodeLike>> {
+  return nodes as unknown as Readonly<Record<string, SceneNodeLike>>
+}
+
+function resolveLevelId(nodes: SceneNodes, requested: string | undefined, ctx: AgentContext): string | null {
+  if (requested && nodes[requested]) return requested
+  if (ctx.activeLevelId && nodes[ctx.activeLevelId]) return ctx.activeLevelId
+  for (const n of Object.values(nodes)) {
+    if ((n as { type?: string }).type === 'level') return (n as { id: string }).id
+  }
+  return null
+}
+
+function deterministicId(prefix: string, nodes: SceneNodes): string {
+  let idx = 1
+  while (nodes[`${prefix}_${idx}`]) idx += 1
+  return `${prefix}_${idx}`
+}
+
+export type SurfacesOpChanges = {
+  create?: Array<{ node: AnyNode; parentId: string }>
+  update?: Array<{ id: string; patch: Record<string, unknown> }>
+  delete?: string[]
+}
+
+export const surfacesAgentOperations = {
+  surfaces_autopopulate: (
+    nodes: SceneNodes,
+    input: SurfacesAutoPopulateOptions,
+    ctx: AgentContext,
+  ): {
+    result: {
+      summary: string
+      counts: ReturnType<typeof planSurfacesAutoPopulate>['counts']
+      audit: SurfaceAuditResult
+    }
+    changes: SurfacesOpChanges
+  } => {
+    const levelId = input.levelId ? resolveLevelId(nodes, input.levelId, ctx) : null
+    if (input.levelId && !levelId) {
+      refuse('level_not_found', `Level "${input.levelId}" was not found in the scene.`)
+    }
+    const plan = planSurfacesAutoPopulate(asRecord(nodes), {
+      ...input,
+      ...(levelId ? { levelId } : {}),
+    })
+    if (plan.create.length === 0) {
+      refuse('level_not_found', 'No building level found in scene to populate surfaces.')
+    }
+
+    // Preview post-op audit deterministically
+    const preview: Record<string, SceneNodeLike> = { ...asRecord(nodes) }
+    for (const delId of plan.deleteIds) delete preview[delId]
+    for (const item of plan.create) {
+      const n = item.node as SceneNodeLike
+      preview[n.id] = n
+    }
+    const audit = auditSceneSurfaces(preview, { climateZone: input.climateZone })
+
+    return {
+      result: {
+        summary: plan.summary,
+        counts: plan.counts,
+        audit,
+      },
+      changes: {
+        delete: plan.deleteIds,
+        create: plan.create.map((c) => ({ node: c.node as unknown as AnyNode, parentId: c.parentId })),
+      },
+    }
+  },
+
+  surfaces_apply_wall_finish: (
+    nodes: SceneNodes,
+    input: Record<string, unknown>,
+    ctx: AgentContext,
+  ): {
+    result: { nodeId: string; name: string; side: string; jobDomain: string; levelId: string }
+    changes: SurfacesOpChanges
+  } => {
+    const levelId = resolveLevelId(nodes, input.levelId as string | undefined, ctx)
+    if (!levelId) refuse('level_not_found', 'No level found in scene to host wall finish.')
+    const id = deterministicId('srfwl', nodes)
+    const side = String(input.side ?? 'interior')
+    const jobDomain = String(input.jobDomain ?? 'drywall')
+    const roomName = String(input.roomName ?? 'Living Room')
+    const name = String(input.name ?? `${roomName} Wall (${jobDomain})`)
+
+    const hostWallId = typeof input.hostWallId === 'string' && input.hostWallId ? input.hostWallId : undefined
+    const hostWall = hostWallId
+      ? extractBuildingSurfaceAnatomy(asRecord(nodes), levelId).walls.find((w) => w.id === hostWallId)
+      : undefined
+    const openings = Array.isArray(input.openings)
+      ? input.openings
+      : (hostWall?.openings ?? []).map((o) => ({
+          startU: o.startU,
+          endU: o.endU,
+          sillYM: o.sillYM,
+          headYM: o.headYM,
+        }))
+
+    const node = {
+      object: 'node',
+      id,
+      type: 'surfaces:wall-finish',
+      name,
+      parentId: levelId,
+      visible: true,
+      metadata: {},
+      hostWallId,
+      start: input.start ?? hostWall?.start ?? [0, 0],
+      end: input.end ?? hostWall?.end ?? [4, 0],
+      heightM: typeof input.heightM === 'number' ? input.heightM : (hostWall?.heightM ?? 2.7432),
+      wallThicknessM: typeof input.wallThicknessM === 'number' ? input.wallThicknessM : (hostWall?.thicknessM ?? 0.15),
+      openings,
+      side,
+      exteriorNormalSign: hostWall?.exteriorNormalSign ?? (side === 'exterior' ? 1 : 0),
+      jobDomain,
+      roomName,
+      roomKind: String(input.roomKind ?? 'living'),
+      drywallBoard: input.drywallBoard ?? 'standard-1/2',
+      drywallSheetSize: '4x8',
+      drywallFinishLevel: input.drywallFinishLevel ?? 4,
+      drywallTexture: 'smooth',
+      drywallLayers:
+        typeof input.drywallLayers === 'number'
+          ? input.drywallLayers
+          : input.drywallBoard === 'fire-rated-type-x-5/8'
+            ? 2
+            : 1,
+      studSpacing: '16oc',
+      includePaint: input.includePaint ?? true,
+      paintType: input.paintType ?? (side === 'exterior' ? 'exterior-acrylic' : 'interior-latex'),
+      paintFinish: input.paintFinish ?? 'eggshell',
+      paintTier: 'mid-tier',
+      paintCoats: input.paintCoats ?? 2,
+      includePrimer: input.includePrimer ?? true,
+      colorHex: input.colorHex ?? '#f1efe8',
+      includeSheathing: input.includeSheathing ?? true,
+      sheathingKind: input.sheathingKind ?? 'osb-7/16',
+      wrbKind: input.wrbKind ?? (jobDomain === 'stone-veneer' ? 'grade-d-2layer' : 'tyvek-housewrap'),
+      sidingKind: input.sidingKind ?? 'fiber-cement-lap',
+      stoneVeneerKind: input.stoneVeneerKind,
+      insulationKind: input.insulationKind,
+      includeWeepScreed: true,
+      gradeClearanceIn: jobDomain === 'stone-veneer' ? 4 : 6,
+      ...(input.tileMaterial ? { tileMaterial: input.tileMaterial } : {}),
+      ...(input.tileSize ? { tileSize: input.tileSize } : {}),
+      ...(input.tileAreaKind ? { tileAreaKind: input.tileAreaKind } : {}),
+      ...(input.groutKind ? { groutKind: input.groutKind } : {}),
+      ...(input.panelingKind ? { panelingKind: input.panelingKind } : {}),
+      ...(input.plasterKind ? { plasterKind: input.plasterKind } : {}),
+      ...(input.trimPackage ? { trimPackage: input.trimPackage } : {}),
+      ...(typeof input.customRecipeId === 'string' && input.customRecipeId ? { customRecipeId: input.customRecipeId } : {}),
+      ...(input.recipeOverride && typeof input.recipeOverride === 'object' ? { recipeOverride: input.recipeOverride } : {}),
+    } as unknown as AnyNode
+
+    return {
+      result: { nodeId: id, name, side, jobDomain, levelId },
+      changes: { create: [{ node, parentId: levelId }] },
+    }
+  },
+
+  surfaces_apply_floor_finish: (
+    nodes: SceneNodes,
+    input: Record<string, unknown>,
+    ctx: AgentContext,
+  ): {
+    result: { nodeId: string; name: string; jobDomain: string; levelId: string }
+    changes: SurfacesOpChanges
+  } => {
+    const levelId = resolveLevelId(nodes, input.levelId as string | undefined, ctx)
+    if (!levelId) refuse('level_not_found', 'No level found in scene to host floor finish.')
+    const id = deterministicId('srffl', nodes)
+    const roomName = String(input.roomName ?? 'Living Room')
+    const jobDomain = String(input.jobDomain ?? 'flooring')
+    const name = String(input.name ?? `${roomName} (${jobDomain})`)
+
+    const node = {
+      object: 'node',
+      id,
+      type: 'surfaces:floor-finish',
+      name,
+      parentId: levelId,
+      visible: true,
+      metadata: {},
+      roomName,
+      roomKind: String(input.roomKind ?? 'living'),
+      polygon: input.polygon ?? [[0, 0], [4, 0], [4, 4], [0, 4]],
+      elevationY: 0.015,
+      ceilingHeightM: 2.7432,
+      jobDomain,
+      flooringKind: input.flooringKind ?? 'solid-hardwood',
+      installMethod: 'nail-down',
+      flooringPattern: input.flooringPattern ?? 'straight',
+      needsLeveling: false,
+      substrateWood: true,
+      substrateConcrete: false,
+      includeVaporBarrier: true,
+      tileMaterial: input.tileMaterial ?? 'porcelain',
+      tileSize: input.tileSize ?? '12x24',
+      tileAreaKind: input.tileAreaKind ?? 'floor',
+      tilePattern: 'brick-offset',
+      groutKind: input.groutKind ?? 'sanded',
+      includeBackerBoard: input.includeBackerBoard ?? true,
+      includeWaterproofing: input.includeWaterproofing ?? false,
+      deckingKind: input.deckingKind ?? 'composite-trex',
+      includeCeilingDrywall:
+        typeof input.includeCeilingDrywall === 'boolean'
+          ? input.includeCeilingDrywall
+          : jobDomain !== 'decking',
+      ceilingSystem:
+        input.ceilingSystem ?? (jobDomain === 'ceiling' ? 'act-drop-2x2' : 'drywall-flat'),
+      ceilingDrywallBoard: 'standard-1/2',
+      ceilingPaintFinish: 'flat',
+      includeTrimPackage: Boolean(input.includeTrimPackage),
+      trimPackage: input.trimPackage ?? 'craftsman-square',
+      ...(typeof input.customRecipeId === 'string' && input.customRecipeId ? { customRecipeId: input.customRecipeId } : {}),
+      ...(input.recipeOverride && typeof input.recipeOverride === 'object' ? { recipeOverride: input.recipeOverride } : {}),
+    } as unknown as AnyNode
+
+    return {
+      result: { nodeId: id, name, jobDomain, levelId },
+      changes: { create: [{ node, parentId: levelId }] },
+    }
+  },
+
+  surfaces_apply_roof_finish: (
+    nodes: SceneNodes,
+    input: Record<string, unknown>,
+    ctx: AgentContext,
+  ): {
+    result: { nodeId: string; name: string; roofingKind: string; levelId: string }
+    changes: SurfacesOpChanges
+  } => {
+    const levelId = resolveLevelId(nodes, input.levelId as string | undefined, ctx)
+    if (!levelId) refuse('level_not_found', 'No level found in scene to host roof finish.')
+    const id = deterministicId('srfrf', nodes)
+    const roofingKind = String(input.roofingKind ?? 'asphalt-architectural')
+    const name = String(input.name ?? `Roof Finish (${roofingKind})`)
+
+    const node = {
+      object: 'node',
+      id,
+      type: 'surfaces:roof-finish',
+      name,
+      parentId: levelId,
+      visible: true,
+      metadata: {},
+      hostRoofId: input.hostRoofId,
+      position: input.position ?? [0, 2.8, 0],
+      rotation: 0,
+      roofType: input.roofType ?? 'gable',
+      widthM: typeof input.widthM === 'number' ? input.widthM : 10,
+      depthM: typeof input.depthM === 'number' ? input.depthM : 8,
+      pitchDeg: typeof input.pitchDeg === 'number' ? input.pitchDeg : 26.57,
+      roofingKind,
+      underlaymentKind: 'synthetic',
+      nailPattern: 'standard-4',
+      includeRoofSheathing: input.includeRoofSheathing ?? true,
+      roofSheathingKind: 'osb-5/8',
+      includeIceShield: input.includeIceShield ?? true,
+      includeDripEdge: true,
+      includeRidgeVent: input.roofType !== 'flat',
+      hasSoffitIntake:
+        typeof input.includeSoffitFascia === 'boolean'
+          ? input.includeSoffitFascia
+          : input.roofType !== 'flat',
+      includeSoffitFascia:
+        typeof input.includeSoffitFascia === 'boolean'
+          ? input.includeSoffitFascia
+          : input.roofType !== 'flat',
+      soffitFasciaKind: input.soffitFasciaKind ?? 'vinyl-vented-soffit',
+      pipeBoots: typeof input.pipeBoots === 'number' ? input.pipeBoots : 2,
+      ...(typeof input.customRecipeId === 'string' && input.customRecipeId ? { customRecipeId: input.customRecipeId } : {}),
+      ...(input.recipeOverride && typeof input.recipeOverride === 'object' ? { recipeOverride: input.recipeOverride } : {}),
+    } as unknown as AnyNode
+
+    return {
+      result: { nodeId: id, name, roofingKind, levelId },
+      changes: { create: [{ node, parentId: levelId }] },
+    }
+  },
+
+  surfaces_place_counter_slab: (
+    nodes: SceneNodes,
+    input: Record<string, unknown>,
+    ctx: AgentContext,
+  ): {
+    result: { nodeId: string; name: string; slabKind: string; levelId: string }
+    changes: SurfacesOpChanges
+  } => {
+    const levelId = resolveLevelId(nodes, input.levelId as string | undefined, ctx)
+    if (!levelId) refuse('level_not_found', 'No level found in scene to host stone slab countertop.')
+    const id = deterministicId('srfsl', nodes)
+    const slabKind = String(input.slabKind ?? 'granite-polished')
+    const roomName = String(input.roomName ?? 'Kitchen')
+    const name = String(input.name ?? `${roomName} ${slabKind}`)
+
+    const node = {
+      object: 'node',
+      id,
+      type: 'surfaces:counter-slab',
+      name,
+      parentId: levelId,
+      visible: true,
+      metadata: {},
+      position: input.position ?? [0, 0.914, 0],
+      rotation: typeof input.rotation === 'number' ? input.rotation : 0,
+      roomName,
+      application: input.application ?? 'kitchen-counter',
+      slabKind,
+      thicknessCm: input.thicknessCm === 2 ? 2 : 3,
+      lengthM: typeof input.lengthM === 'number' ? input.lengthM : 2.44,
+      depthM: typeof input.depthM === 'number' ? input.depthM : 0.65,
+      edgeProfile: input.edgeProfile ?? 'eased',
+      cutoutCount: typeof input.cutoutCount === 'number' ? input.cutoutCount : 1,
+      overhangIn: typeof input.overhangIn === 'number' ? input.overhangIn : 1.5,
+      hasSupportBrackets: input.hasSupportBrackets ?? true,
+      sealed: input.sealed ?? true,
+      includeBacksplash: input.includeBacksplash ?? true,
+      ...(typeof input.customRecipeId === 'string' && input.customRecipeId ? { customRecipeId: input.customRecipeId } : {}),
+      ...(input.recipeOverride && typeof input.recipeOverride === 'object' ? { recipeOverride: input.recipeOverride } : {}),
+    } as unknown as AnyNode
+
+    return {
+      result: { nodeId: id, name, slabKind, levelId },
+      changes: { create: [{ node, parentId: levelId }] },
+    }
+  },
+
+  surfaces_define_recipe: (
+    nodes: SceneNodes,
+    input: {
+      levelId?: string
+      recipeId: string
+      domain: SurfaceDomain
+      substrate?: SurfaceSubstrate
+      label: string
+      description?: string
+      defaultWastePct?: number
+      rules: readonly MaterialRule[]
+    },
+    ctx: AgentContext,
+  ): {
+    result: { recipeId: string; assemblyId: string; ruleCount: number }
+    changes: SurfacesOpChanges
+  } => {
+    const recipe: SurfaceJobRecipe = {
+      id: input.recipeId,
+      domain: input.domain,
+      substrate: input.substrate ?? 'wall-interior',
+      label: input.label,
+      description: input.description ?? 'Custom surface job recipe',
+      defaultWastePct: input.defaultWastePct ?? 10,
+      layers: [],
+      rules: input.rules,
+    }
+
+    const existingAsm = Object.values(asRecord(nodes)).find((n) => n.type === 'surfaces:assembly')
+    if (existingAsm) {
+      const prev = (existingAsm.customRecipes as Record<string, SurfaceJobRecipe> | undefined) ?? {}
+      return {
+        result: { recipeId: recipe.id, assemblyId: existingAsm.id, ruleCount: recipe.rules.length },
+        changes: {
+          update: [{ id: existingAsm.id, patch: { customRecipes: { ...prev, [recipe.id]: recipe } } }],
+        },
+      }
+    }
+
+    const levelId = resolveLevelId(nodes, input.levelId, ctx)
+    if (!levelId) refuse('level_not_found', 'No level found in scene to host surfaces assembly.')
+    const asmId = deterministicId('srfasm', nodes)
+    const node = {
+      object: 'node',
+      id: asmId,
+      type: 'surfaces:assembly',
+      name: 'Building Surface & Insulation Package',
+      parentId: levelId,
+      visible: true,
+      metadata: {},
+      position: [0, 0, 0],
+      rotation: 0,
+      climateZone: '4A',
+      drywallFinishLevel: 4,
+      paintTier: 'mid-tier',
+      exteriorSheathing: 'osb-7/16',
+      exteriorSiding: 'fiber-cement-lap',
+      roofMaterial: 'asphalt-architectural',
+      wallInsulationKind: 'fiberglass-batt-r21',
+      atticInsulationKind: 'blown-cellulose-r49',
+      includeInsulation: true,
+      includeAirSealing: true,
+      vaporBarrier: 'kraft-faced',
+      customRecipes: { [recipe.id]: recipe },
+    } as unknown as AnyNode
+
+    return {
+      result: { recipeId: recipe.id, assemblyId: asmId, ruleCount: recipe.rules.length },
+      changes: { create: [{ node, parentId: levelId }] },
+    }
+  },
+
+  surfaces_generate_schedule: (
+    nodes: SceneNodes,
+    input: {
+      climateZone?: ClimateZone
+      laborRateUsd?: number
+      materialMarkupPct?: number
+      salesTaxPct?: number
+    },
+    _ctx: AgentContext,
+  ): {
+    result: {
+      schedule: SurfacesSchedule
+      bom: SurfacesBomResult
+      scheduleCsv: string
+      bomCsv: string
+    }
+  } => {
+    const rec = asRecord(nodes)
+    const schedule = buildSurfacesSchedule(rec, {
+      climateZone: input.climateZone,
+      laborRateUsd: input.laborRateUsd,
+    })
+    const bom = buildSurfacesBom(rec, {
+      climateZone: input.climateZone,
+      laborRateUsd: input.laborRateUsd,
+      materialMarkupPct: input.materialMarkupPct,
+      salesTaxPct: input.salesTaxPct,
+      schedule,
+    })
+    return {
+      result: {
+        schedule,
+        bom,
+        scheduleCsv: formatSurfacesScheduleCsv(schedule),
+        bomCsv: formatSurfacesBomCsv(bom),
+      },
+    }
+  },
+
+  surfaces_audit_code: (
+    nodes: SceneNodes,
+    input: { climateZone?: ClimateZone },
+    _ctx: AgentContext,
+  ): { result: SurfaceAuditResult } => {
+    return {
+      result: auditSceneSurfaces(asRecord(nodes), { climateZone: input.climateZone }),
+    }
+  },
+} satisfies Record<string, unknown>
+
+export const surfacesOperations: AgentOperations = surfacesAgentOperations as unknown as AgentOperations
+export default surfacesOperations

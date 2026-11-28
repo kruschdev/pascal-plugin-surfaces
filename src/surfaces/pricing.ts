@@ -1,0 +1,203 @@
+/**
+ * Consolidated Priced Surfaces BOM & CSV Export (`src/surfaces/pricing.ts`).
+ *
+ * Rolls up every `EvaluatedMaterialLine` produced by the Declarative Job-Driven Material
+ * Recipe Engine across all 10 surface domains, grouping by SKU with per-domain subtotals,
+ * material markup, sales tax, and labor hours.
+ *
+ * Pure framework-free TypeScript: zero `three`, `react`, `@pascal-app/*`, `next`, or `node:*`.
+ */
+
+import type { MaterialUnit } from './catalog'
+import { type SurfacesSchedule, buildSurfacesSchedule } from './schedule'
+import {
+  type ClimateZone,
+  DOMAIN_LABELS,
+  type SceneNodeLike,
+  type SurfaceDomain,
+  csvCell,
+  round2,
+} from './tables'
+
+export type SurfacesPricingOptions = {
+  readonly laborRateUsd?: number
+  readonly materialMarkupPct?: number
+  readonly salesTaxPct?: number
+  readonly climateZone?: ClimateZone
+  readonly schedule?: SurfacesSchedule
+}
+
+export type SurfacesBomLine = {
+  readonly skuId: string
+  readonly domain: SurfaceDomain
+  readonly domainLabel: string
+  readonly category: string
+  readonly item: string
+  readonly unit: MaterialUnit
+  readonly quantity: number
+  readonly unitMaterialUsd: number
+  readonly materialUsd: number
+  readonly laborHours: number
+  readonly laborUsd: number
+  readonly totalUsd: number
+}
+
+export type SurfacesDomainSubtotal = {
+  readonly domain: SurfaceDomain
+  readonly label: string
+  readonly lineCount: number
+  readonly materialUsd: number
+  readonly laborHours: number
+  readonly laborUsd: number
+  readonly totalUsd: number
+}
+
+export type SurfacesBomResult = {
+  readonly lines: readonly SurfacesBomLine[]
+  readonly byDomain: readonly SurfacesDomainSubtotal[]
+  readonly subtotalMaterialUsd: number
+  readonly markupUsd: number
+  readonly taxUsd: number
+  readonly subtotalLaborUsd: number
+  readonly totalLaborHours: number
+  readonly grandTotalUsd: number
+}
+
+export function buildSurfacesBom(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  options: SurfacesPricingOptions = {},
+): SurfacesBomResult {
+  const laborRateUsd = options.laborRateUsd ?? 65
+  const materialMarkupPct = options.materialMarkupPct ?? 0
+  const salesTaxPct = options.salesTaxPct ?? 0
+  const schedule =
+    options.schedule ??
+    buildSurfacesSchedule(nodes, {
+      climateZone: options.climateZone,
+      laborRateUsd,
+    })
+
+  // Roll up quantities by SKU + unitMaterialUsd
+  const agg = new Map<
+    string,
+    {
+      skuId: string
+      domain: SurfaceDomain
+      category: string
+      item: string
+      unit: MaterialUnit
+      quantity: number
+      unitMaterialUsd: number
+      materialUsd: number
+      laborHours: number
+      laborUsd: number
+    }
+  >()
+
+  for (const entry of schedule.evaluatedJobs) {
+    for (const line of entry.job.lines) {
+      const key = `${line.skuId}::${line.unitMaterialUsd}`
+      const cur = agg.get(key)
+      if (cur) {
+        cur.quantity = round2(cur.quantity + line.quantity)
+        cur.materialUsd = round2(cur.materialUsd + line.materialUsd)
+        cur.laborHours = round2(cur.laborHours + line.laborHours)
+        cur.laborUsd = round2(cur.laborUsd + line.laborUsd)
+      } else {
+        agg.set(key, {
+          skuId: line.skuId,
+          domain: line.domain,
+          category: line.category,
+          item: line.label,
+          unit: line.unit,
+          quantity: line.quantity,
+          unitMaterialUsd: line.unitMaterialUsd,
+          materialUsd: line.materialUsd,
+          laborHours: line.laborHours,
+          laborUsd: line.laborUsd,
+        })
+      }
+    }
+  }
+
+  const lines: SurfacesBomLine[] = [...agg.values()]
+    .map((v) => ({
+      ...v,
+      domainLabel: DOMAIN_LABELS[v.domain],
+      totalUsd: round2(v.materialUsd + v.laborUsd),
+    }))
+    .sort((a, b) => a.domain.localeCompare(b.domain) || a.category.localeCompare(b.category) || a.item.localeCompare(b.item))
+
+  const domainMap = new Map<SurfaceDomain, { lineCount: number; materialUsd: number; laborHours: number; laborUsd: number }>()
+  let subtotalMaterialUsd = 0
+  let subtotalLaborUsd = 0
+  let totalLaborHours = 0
+
+  for (const l of lines) {
+    subtotalMaterialUsd += l.materialUsd
+    subtotalLaborUsd += l.laborUsd
+    totalLaborHours += l.laborHours
+    const cur = domainMap.get(l.domain) ?? { lineCount: 0, materialUsd: 0, laborHours: 0, laborUsd: 0 }
+    cur.lineCount += 1
+    cur.materialUsd = round2(cur.materialUsd + l.materialUsd)
+    cur.laborHours = round2(cur.laborHours + l.laborHours)
+    cur.laborUsd = round2(cur.laborUsd + l.laborUsd)
+    domainMap.set(l.domain, cur)
+  }
+
+  const byDomain: SurfacesDomainSubtotal[] = [...domainMap.entries()].map(([domain, v]) => ({
+    domain,
+    label: DOMAIN_LABELS[domain],
+    lineCount: v.lineCount,
+    materialUsd: v.materialUsd,
+    laborHours: v.laborHours,
+    laborUsd: v.laborUsd,
+    totalUsd: round2(v.materialUsd + v.laborUsd),
+  }))
+
+  subtotalMaterialUsd = round2(subtotalMaterialUsd)
+  subtotalLaborUsd = round2(subtotalLaborUsd)
+  totalLaborHours = round2(totalLaborHours)
+
+  const markupUsd = round2(subtotalMaterialUsd * (materialMarkupPct / 100))
+  const taxUsd = round2((subtotalMaterialUsd + markupUsd) * (salesTaxPct / 100))
+  const grandTotalUsd = round2(subtotalMaterialUsd + markupUsd + taxUsd + subtotalLaborUsd)
+
+  return {
+    lines,
+    byDomain,
+    subtotalMaterialUsd,
+    markupUsd,
+    taxUsd,
+    subtotalLaborUsd,
+    totalLaborHours,
+    grandTotalUsd,
+  }
+}
+
+export function formatSurfacesBomCsv(bom: SurfacesBomResult): string {
+  const header = 'Domain,Category,SKU,Item,Unit,Quantity,Unit Material USD,Material USD,Labor Hours,Labor USD,Total USD'
+  const rows = bom.lines.map((l) =>
+    [
+      csvCell(l.domainLabel),
+      csvCell(l.category),
+      csvCell(l.skuId),
+      csvCell(l.item),
+      csvCell(l.unit),
+      l.quantity,
+      l.unitMaterialUsd.toFixed(2),
+      l.materialUsd.toFixed(2),
+      l.laborHours.toFixed(2),
+      l.laborUsd.toFixed(2),
+      l.totalUsd.toFixed(2),
+    ].join(','),
+  )
+  if (bom.markupUsd > 0) {
+    rows.push(`"MATERIAL MARKUP","","","","","","",${bom.markupUsd.toFixed(2)},0.00,0.00,${bom.markupUsd.toFixed(2)}`)
+  }
+  if (bom.taxUsd > 0) {
+    rows.push(`"SALES TAX","","","","","","",${bom.taxUsd.toFixed(2)},0.00,0.00,${bom.taxUsd.toFixed(2)}`)
+  }
+  rows.push(`"TOTAL","","","","","","",${bom.subtotalMaterialUsd.toFixed(2)},${bom.totalLaborHours.toFixed(2)},${bom.subtotalLaborUsd.toFixed(2)},${bom.grandTotalUsd.toFixed(2)}`)
+  return [header, ...rows].join('\n')
+}
