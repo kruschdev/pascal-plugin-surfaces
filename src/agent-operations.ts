@@ -13,7 +13,14 @@ import { extractBuildingSurfaceAnatomy } from './surfaces/geometry'
 import { type SurfacesBomResult, buildSurfacesBom, formatSurfacesBomCsv } from './surfaces/pricing'
 import type { MaterialRule, SurfaceJobRecipe } from './surfaces/recipes'
 import { type SurfacesSchedule, buildSurfacesSchedule, formatSurfacesScheduleCsv } from './surfaces/schedule'
-import type { ClimateZone, SceneNodeLike, SurfaceDomain, SurfaceSubstrate } from './surfaces/tables'
+import {
+  type ClimateZone,
+  type SceneNodeLike,
+  type SurfaceDomain,
+  type SurfaceSubstrate,
+  type TileAreaKind,
+  WET_TILE_AREAS,
+} from './surfaces/tables'
 
 function asRecord(nodes: SceneNodes): Readonly<Record<string, SceneNodeLike>> {
   return nodes as unknown as Readonly<Record<string, SceneNodeLike>>
@@ -95,18 +102,21 @@ export const surfacesAgentOperations = {
     result: { nodeId: string; name: string; side: string; jobDomain: string; levelId: string }
     changes: SurfacesOpChanges
   } => {
-    const levelId = resolveLevelId(nodes, input.levelId as string | undefined, ctx)
+    const hostWallId = typeof input.hostWallId === 'string' && input.hostWallId ? input.hostWallId : undefined
+    const hostWall = hostWallId
+      ? extractBuildingSurfaceAnatomy(asRecord(nodes)).walls.find((w) => w.id === hostWallId)
+      : undefined
+    const levelId = resolveLevelId(
+      nodes,
+      (input.levelId as string | undefined) ?? hostWall?.levelId ?? undefined,
+      ctx,
+    )
     if (!levelId) refuse('level_not_found', 'No level found in scene to host wall finish.')
     const id = deterministicId('srfwl', nodes)
     const side = String(input.side ?? 'interior')
     const jobDomain = String(input.jobDomain ?? 'drywall')
     const roomName = String(input.roomName ?? 'Living Room')
     const name = String(input.name ?? `${roomName} Wall (${jobDomain})`)
-
-    const hostWallId = typeof input.hostWallId === 'string' && input.hostWallId ? input.hostWallId : undefined
-    const hostWall = hostWallId
-      ? extractBuildingSurfaceAnatomy(asRecord(nodes), levelId).walls.find((w) => w.id === hostWallId)
-      : undefined
     const openings = Array.isArray(input.openings)
       ? input.openings
       : (hostWall?.openings ?? []).map((o) => ({
@@ -179,7 +189,11 @@ export const surfacesAgentOperations = {
       ...(input.tileSize ? { tileSize: input.tileSize } : {}),
       ...(input.tileAreaKind ? { tileAreaKind: input.tileAreaKind } : {}),
       ...(input.groutKind ? { groutKind: input.groutKind } : {}),
-      ...(typeof input.includeWaterproofing === 'boolean' ? { includeWaterproofing: input.includeWaterproofing } : {}),
+      ...(typeof input.includeWaterproofing === 'boolean'
+        ? { includeWaterproofing: input.includeWaterproofing }
+        : jobDomain === 'tiling'
+          ? { includeWaterproofing: WET_TILE_AREAS.has(String(input.tileAreaKind ?? 'accent-wall') as TileAreaKind) }
+          : {}),
       ...(input.panelingKind ? { panelingKind: input.panelingKind } : {}),
       ...(input.plasterKind ? { plasterKind: input.plasterKind } : {}),
       ...(input.trimPackage ? { trimPackage: input.trimPackage } : {}),
@@ -247,22 +261,26 @@ export const surfacesAgentOperations = {
       needsLeveling: false,
       substrateWood: typeof input.substrateWood === 'boolean' ? input.substrateWood : defaultSubstrateWood,
       substrateConcrete: typeof input.substrateConcrete === 'boolean' ? input.substrateConcrete : roomKind === 'garage',
-      includeVaporBarrier: true,
+      includeVaporBarrier: typeof input.includeVaporBarrier === 'boolean' ? input.includeVaporBarrier : true,
       tileMaterial: input.tileMaterial ?? 'porcelain',
       tileSize: input.tileSize ?? '12x24',
       tileAreaKind,
       tilePattern: 'brick-offset',
       groutKind: input.groutKind ?? 'sanded',
       includeBackerBoard: input.includeBackerBoard ?? true,
-      includeWaterproofing: input.includeWaterproofing ?? false,
+      includeWaterproofing:
+        typeof input.includeWaterproofing === 'boolean'
+          ? input.includeWaterproofing
+          : jobDomain === 'tiling' && WET_TILE_AREAS.has(tileAreaKind as TileAreaKind),
       deckingKind: input.deckingKind ?? 'composite-trex',
       includeCeilingDrywall:
         typeof input.includeCeilingDrywall === 'boolean'
           ? input.includeCeilingDrywall
           : jobDomain !== 'decking' && !isNonFloorTileArea,
       ceilingSystem:
-        input.ceilingSystem ?? (jobDomain === 'ceiling' ? 'act-drop-2x2' : 'drywall-flat'),
-      ceilingDrywallBoard: 'standard-1/2',
+        input.ceilingSystem ?? (jobDomain === 'ceiling' && roomKind !== 'garage' ? 'act-drop-2x2' : 'drywall-flat'),
+      ceilingDrywallBoard:
+        input.ceilingDrywallBoard ?? (roomKind === 'garage' ? 'fire-rated-type-x-5/8' : 'standard-1/2'),
       ceilingPaintFinish: 'flat',
       includeTrimPackage: Boolean(input.includeTrimPackage),
       trimPackage: input.trimPackage ?? 'craftsman-square',
@@ -284,15 +302,26 @@ export const surfacesAgentOperations = {
     result: { nodeId: string; name: string; roofingKind: string; levelId: string }
     changes: SurfacesOpChanges
   } => {
-    const levelId = resolveLevelId(nodes, input.levelId as string | undefined, ctx)
+    const hostRoofId = typeof input.hostRoofId === 'string' && input.hostRoofId ? input.hostRoofId : undefined
+    const rec = asRecord(nodes)
+    const hostRoof = hostRoofId
+      ? (() => {
+          const planes = extractBuildingSurfaceAnatomy(rec).roofPlanes
+          return (
+            planes.find((r) => r.id === hostRoofId) ??
+            planes.find((r) => rec[r.id]?.parentId === hostRoofId)
+          )
+        })()
+      : undefined
+    const levelId = resolveLevelId(
+      nodes,
+      (input.levelId as string | undefined) ?? hostRoof?.levelId ?? undefined,
+      ctx,
+    )
     if (!levelId) refuse('level_not_found', 'No level found in scene to host roof finish.')
     const id = deterministicId('srfrf', nodes)
     const roofingKind = String(input.roofingKind ?? 'asphalt-architectural')
     const name = String(input.name ?? `Roof Finish (${roofingKind})`)
-    const hostRoofId = typeof input.hostRoofId === 'string' && input.hostRoofId ? input.hostRoofId : undefined
-    const hostRoof = hostRoofId
-      ? extractBuildingSurfaceAnatomy(asRecord(nodes)).roofPlanes.find((r) => r.id === hostRoofId)
-      : undefined
     const resolvedRoofType = String(input.roofType ?? hostRoof?.roofType ?? 'gable')
 
     const node = {

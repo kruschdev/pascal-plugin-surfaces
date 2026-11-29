@@ -377,7 +377,7 @@ export function auditSceneSurfaces(
     }
   }
 
-  // Pre-collect compliant dedicated garage ceiling nodes so separate floor + ceiling nodes don't false-positive
+  // Pre-collect compliant dedicated garage ceiling nodes by both roomId and roomName so auto-populated floors pair cleanly with manual/MCP ceilings
   const compliantGarageCeilingKeys = new Set<string>()
   for (const n of all) {
     if (n.type !== 'surfaces:floor-finish') continue
@@ -387,8 +387,13 @@ export function auditSceneSurfaces(
     const cSys = String(n.ceilingSystem ?? 'drywall-flat')
     const cBoard = String(n.ceilingDrywallBoard ?? 'standard-1/2')
     if (cSys === 'drywall-flat' && cBoard === 'fire-rated-type-x-5/8') {
-      const rKey = `${String(n.parentId ?? '')}::${String(n.roomId ?? n.roomName ?? '').toLowerCase()}`
-      compliantGarageCeilingKeys.add(rKey)
+      const pid = String(n.parentId ?? '')
+      if (typeof n.roomId === 'string' && n.roomId) {
+        compliantGarageCeilingKeys.add(`${pid}::id:${n.roomId.toLowerCase()}`)
+      }
+      if (typeof n.roomName === 'string' && n.roomName) {
+        compliantGarageCeilingKeys.add(`${pid}::name:${n.roomName.toLowerCase()}`)
+      }
     }
   }
 
@@ -475,8 +480,13 @@ export function auditSceneSurfaces(
       }
     }
     if ((isRoomFloor || domain === 'ceiling') && FIRE_RATED_ROOMS.has(roomKind)) {
-      const rKey = `${String(n.parentId ?? '')}::${String(n.roomId ?? n.roomName ?? '').toLowerCase()}`
-      const satisfiedBySeparateCeiling = isRoomFloor && !hasActiveCeiling && compliantGarageCeilingKeys.has(rKey)
+      const pid = String(n.parentId ?? '')
+      const idKey = typeof n.roomId === 'string' && n.roomId ? `${pid}::id:${n.roomId.toLowerCase()}` : null
+      const nameKey = typeof n.roomName === 'string' && n.roomName ? `${pid}::name:${n.roomName.toLowerCase()}` : null
+      const satisfiedBySeparateCeiling =
+        isRoomFloor &&
+        !hasActiveCeiling &&
+        Boolean((idKey && compliantGarageCeilingKeys.has(idKey)) || (nameKey && compliantGarageCeilingKeys.has(nameKey)))
       if (!satisfiedBySeparateCeiling && (!hasActiveCeiling || ceilSys !== 'drywall-flat' || ceilBoard !== 'fire-rated-type-x-5/8')) {
         push(
           'SRF-IRC-R302-6-GARAGE-CEILING',

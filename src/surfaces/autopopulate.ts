@@ -136,8 +136,8 @@ export function planSurfacesAutoPopulate(
   const atticInsul = defaultAtticInsulationForZone(climateZone)
   const zoneSpec = CLIMATE_ZONE_SPECS[climateZone]
 
-  const firstLevelId = targetLevels[0] ?? null
-  const topLevelId = targetLevels[targetLevels.length - 1] ?? null
+  const firstLevelId = anatomy.levelIds[0] ?? targetLevels[0] ?? null
+  const topLevelId = anatomy.levelIds[anatomy.levelIds.length - 1] ?? targetLevels[targetLevels.length - 1] ?? null
   const primaryRoofId =
     anatomy.roofPlanes.length > 0
       ? [...anatomy.roofPlanes].sort((a, b) => b.pitchedAreaSqft - a.pitchedAreaSqft)[0]?.id ?? null

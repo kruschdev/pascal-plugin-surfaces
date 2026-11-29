@@ -515,7 +515,7 @@ export function extractBuildingSurfaceAnatomy(
         hasChildSegment.add(n.parentId)
       }
     }
-    const topLevelId = levelIds[levelIds.length - 1] ?? null
+    const topLevelId = anatomy.levelIds[anatomy.levelIds.length - 1] ?? levelIds[levelIds.length - 1] ?? null
     for (const n of Object.values(nodes)) {
       if (n.type !== 'roof' || n.visible === false) continue
       if (seenRoofIds.has(n.id) || hasChildSegment.has(n.id)) continue

@@ -236,7 +236,7 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
 
   // Dedicated architectural trim & molding geometry (baseboard, crown, chair rail, door/window casing)
   if (params.jobDomain === 'trim') {
-    const trimMat = pool.make({ color: params.colorHex ?? '#f8fafc', roughness: 0.32, metalness: 0 })
+    const trimMat = pool.make({ color: params.colorHex?.trim() || '#f8fafc', roughness: 0.32, metalness: 0 })
     const trimDepth = 0.018
     const pkg = params.trimPackage ?? 'craftsman-square'
     const baseH = pkg === 'modern-minimal' ? 0.095 : 0.133
@@ -253,12 +253,15 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
         baseMesh.position.set((span.u0 + span.u1) / 2 - lenM / 2, baseH / 2, zOffset)
         container.add(baseMesh)
       }
-      // Crown molding along top of wall
+      // Crown molding along top of wall (split cleanly around full-height openings)
       if (hasCrown && heightM >= 1.5) {
         const crownH = 0.11
-        const crownMesh = new Mesh(new BoxGeometry(lenM, crownH, trimDepth + 0.008), trimMat)
-        crownMesh.position.set(0, heightM - crownH / 2, zOffset)
-        container.add(crownMesh)
+        for (const span of computeHorizontalTrimSpans(lenM, heightM - crownH, heightM, params.openings)) {
+          const spanW = span.u1 - span.u0
+          const crownMesh = new Mesh(new BoxGeometry(spanW, crownH, trimDepth + 0.008), trimMat)
+          crownMesh.position.set((span.u0 + span.u1) / 2 - lenM / 2, heightM - crownH / 2, zOffset)
+          container.add(crownMesh)
+        }
       }
       // Chair rail at 0.91m height for luxury wainscot package (split cleanly around doors/windows)
       if (hasChairRail && heightM >= 1.5) {
@@ -406,14 +409,18 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
     const tileBandH = 0.16
     const tileBandT = 0.022
 
+    const segs: Array<{ a: Vec2; b: Vec2; dx: number; dz: number; segLen: number }> = []
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i]!
       const b = poly[(i + 1) % poly.length]!
       const dx = b[0] - a[0]
       const dz = b[1] - a[1]
       const segLen = Math.hypot(dx, dz)
-      if (segLen < 0.1) continue
+      if (segLen >= 0.1) segs.push({ a, b, dx, dz, segLen })
+    }
 
+    for (let k = 0; k < segs.length; k++) {
+      const { a, b, dx, dz, segLen } = segs[k]!
       const inNx = (inwardSign * -dz) / segLen
       const inNz = (inwardSign * dx) / segLen
       const yaw = Math.atan2(-dz, dx)
@@ -421,13 +428,14 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
       const midZ = (a[1] + b[1]) / 2
 
       // Outer bullnose travertine coping stone framing the deck perimeter of the pool
-      // Alternating 0.5mm micro-step prevents coplanar corner Z-fighting where adjacent stones meet
+      // 3-color cycle micro-step guarantees no two adjacent coping stones (even on odd polygons) share Y
+      const tier = segs.length > 2 && k === segs.length - 1 && k % 2 === 0 ? 2 : k % 2
       const copingLen = segLen + copingW
       const copingGeom = applyWorldMeterBoxUvs(new BoxGeometry(copingLen, copingH, copingW), copingLen, copingH, copingW)
       const copingMesh = new Mesh(copingGeom, copingMat)
       copingMesh.position.set(
         midX - inNx * (copingW * 0.42),
-        elevationY + copingH / 2 + (i % 2) * 0.0005,
+        elevationY + copingH / 2 + tier * 0.0004,
         midZ - inNz * (copingW * 0.42),
       )
       copingMesh.rotation.y = yaw

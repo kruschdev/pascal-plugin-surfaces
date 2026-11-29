@@ -178,6 +178,7 @@ export function buildSurfacesWallFinishGeometry(
   node: SurfacesWallFinishNode,
   _ctx: GeometryContext,
 ): Group {
+  const rawColor = node.colorHex?.trim() || undefined
   return buildWallSurfaceCad({
     start: node.start,
     end: node.end,
@@ -191,9 +192,9 @@ export function buildSurfacesWallFinishGeometry(
     paintFinish: node.paintFinish as PaintFinish,
     colorHex:
       node.jobDomain === 'siding' || node.jobDomain === 'trim'
-        ? node.colorHex
+        ? rawColor
         : node.includePaint || node.jobDomain === 'paint'
-          ? (node.colorHex ?? '#f1efe8')
+          ? (rawColor ?? '#f1efe8')
           : undefined,
     sheathingKind: node.sheathingKind as SheathingKind,
     sidingKind: node.sidingKind as SidingKind,
@@ -264,7 +265,6 @@ export const surfacesWallFinishRenderDefinition: NodeDefinition<typeof SurfacesW
     paintTier: 'mid-tier',
     paintCoats: 2,
     includePrimer: true,
-    colorHex: '#f1efe8',
     includeSheathing: true,
     sheathingKind: 'osb-7/16',
     wrbKind: 'tyvek-housewrap',

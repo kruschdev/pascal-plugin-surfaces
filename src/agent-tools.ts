@@ -210,7 +210,11 @@ export const surfacesAgentTools: PluginAgentTools = {
         groutKind: z.enum(['sanded', 'unsanded', 'epoxy']).default('sanded'),
         deckingKind: DeckingKind.default('composite-trex'),
         includeBackerBoard: z.boolean().default(true),
-        includeWaterproofing: z.boolean().default(false),
+        includeWaterproofing: z
+          .boolean()
+          .optional()
+          .describe('Include wet-area waterproofing membrane (defaults to true for wet tile areas/pools, false otherwise).'),
+        includeVaporBarrier: z.boolean().optional(),
         includeCeilingDrywall: z
           .boolean()
           .optional()

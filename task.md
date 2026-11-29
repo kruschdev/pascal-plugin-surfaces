@@ -74,3 +74,12 @@
 ### 🟡 Consistency (nice to fix)
 - [x] **CON-S1**: Update stale `"10 surface domains"`/`"10-domain"` copy to 15; forward `override` on `jobDomain: 'ceiling'` `drywall-flat`; expose `tileMaterial`/`tileAreaKind` in `surfacesWallFinishParametrics` — `src/surfaces/pricing.ts`, `src/agent-tools.ts`, `src/surfaces/schedule.ts:649`, `src/nodes/parametrics.ts`
 - [x] **CON-S2**: Assign plumbing vent `pipeBoots` to the primary roof plane on multi-wing buildings in `planSurfacesAutoPopulate` instead of multiplying by wing count — `src/surfaces/autopopulate.ts:445`
+
+### 🟢 Carbon Phase 4 Clean-Pass Re-Audit Fixes (Pass 1 + Pass 2 — 11/11 Resolved)
+- [x] **R5-C1**: Removed hardcoded `colorHex: '#f1efe8'` from `surfacesWallFinishRenderDefinition.defaults()` and normalized empty-string `colorHex` in `wall-finish.ts` / `surfaces-geometry.ts`
+- [x] **R5-C2**: 3-colored filtered pool coping cycle (zero corner Z-fighting on odd polygons & skipped micro-segments) and split crown molding around full-height openings — `src/cad/surfaces-geometry.ts`
+- [x] **R5-C3**: Unified wet-tile `includeWaterproofing` defaults across `audit.ts`, `schedule.ts`, `agent-tools.ts`, and `agent-operations.ts` (zero BOM/audit contradiction)
+- [x] **R5-C4**: Indexed `compliantGarageCeilingKeys` by both `roomId` and `roomName` (`audit.ts`) and defaulted MCP garage ceilings to `drywall-flat` + `fire-rated-type-x-5/8` (`agent-operations.ts`)
+- [x] **R5-C5**: Resolved `hostWallId`/`hostRoofId` globally before `resolveLevelId` (including parent segmented `roof.id` fallback) so multi-story MCP calls inherit upper-level geometry & parent level — `src/agent-operations.ts`
+- [x] **R5-C6**: Derived `firstLevelId`/`topLevelId` in `autopopulate.ts` from full `anatomy.levelIds` so single-level autopopulate never pulls building-level roofs onto Level 1
+- [x] **R5-C7**: Level-scoped `floorByLevelAndName` + indexed dedicated `jobDomain: 'ceiling'` nodes for `roomSchedule`, removed 1-sqft clamp on degenerate standalone walls, forwarded `override` to companion ceiling paint, applied `override.wastePct` to custom counter/roof summary fields, and scaled `faceCount` on interior `side === 'both'` walls — `src/surfaces/schedule.ts`

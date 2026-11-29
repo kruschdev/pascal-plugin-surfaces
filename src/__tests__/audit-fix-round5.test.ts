@@ -26,7 +26,7 @@ import {
   buildSurfacesRoofFinishFloorplan,
   surfacesRoofFinishRenderDefinition,
 } from '../nodes/roof-finish'
-import { SurfacesWallFinishNode, buildSurfacesWallFinishGeometry } from '../nodes/wall-finish'
+import { SurfacesWallFinishNode, buildSurfacesWallFinishGeometry, surfacesWallFinishRenderDefinition } from '../nodes/wall-finish'
 import { auditSceneSurfaces } from '../surfaces/audit'
 import { planSurfacesAutoPopulate } from '../surfaces/autopopulate'
 import {
@@ -545,5 +545,143 @@ describe('Round 5 /audit-fix Regression Suite (BUG-S1..S10, OPT-S1..S7, CON-S1..
     const wallKeys = surfacesWallFinishParametrics.groups.flatMap((g) => g.fields.map((f) => f.key))
     expect(wallKeys).toContain('tileMaterial')
     expect(wallKeys).toContain('tileAreaKind')
+  })
+
+  test('Carbon Phase 4 Re-Audit: editor defaults colorHex, empty string colorHex, odd-polygon 3-color coping, crown split, multi-story host lookup, waterproofing parity & split ceiling schedule', () => {
+    // 1. Editor defaults() must not inject colorHex '#f1efe8' onto siding nodes
+    const defWall = surfacesWallFinishRenderDefinition.defaults() as Record<string, unknown>
+    expect(defWall.colorHex).toBeUndefined()
+
+    // 2. Empty-string colorHex on painted wall still renders paint (not raw greenboard) and trim falls back to #f8fafc
+    const emptyColorWall = SurfacesWallFinishNode.parse({
+      id: 'srfwl_empty',
+      type: 'surfaces:wall-finish',
+      side: 'interior',
+      jobDomain: 'drywall',
+      drywallBoard: 'mold-resistant-1/2',
+      includePaint: true,
+      colorHex: '',
+    })
+    const emptyCad = buildSurfacesWallFinishGeometry(emptyColorWall, {} as never)
+    let paintedHex = ''
+    emptyCad.traverse((o) => {
+      if (o instanceof Mesh && o.material instanceof MeshStandardMaterial && !paintedHex) {
+        paintedHex = `#${o.material.color.getHexString()}`
+      }
+    })
+    expect(paintedHex).toBe('#f1efe8')
+
+    // 3. Odd 5-vertex pool polygon 3-colors coping Y so edge 0 and edge 4 do not share Y
+    const pentPool = buildFloorSurfaceCad({
+      polygon: [[0, 0], [4, 0], [5, 2], [2, 4], [-1, 2]],
+      elevationY: 0.015,
+      jobDomain: 'tiling',
+      tileAreaKind: 'pool-waterline',
+    })
+    const copingYs = pentPool.children.filter((_, idx) => idx % 2 === 0).map((m) => m.position.y)
+    expect(copingYs.length).toBe(5)
+    for (let i = 0; i < copingYs.length; i++) {
+      expect(copingYs[i]).not.toBe(copingYs[(i + 1) % copingYs.length])
+    }
+
+    // 4. Crown molding splits around full-height opening
+    const crownCad = buildWallSurfaceCad({
+      start: [0, 0],
+      end: [5, 0],
+      heightM: 2.8,
+      side: 'interior',
+      jobDomain: 'trim',
+      trimPackage: 'craftsman-square',
+      openings: [{ startU: 2.0, endU: 3.0, sillYM: 0, headYM: 2.8 }],
+    })
+    const crownMeshes = crownCad.children[0]!.children.filter((c) => Math.abs(c.position.y - (2.8 - 0.055)) < 0.01)
+    expect(crownMeshes.length).toBe(2)
+
+    // 5. Multi-story hostWallId/hostRoofId without levelId resolves upper-level host geometry & parents to level 2
+    const twoStory: Record<string, SceneNodeLike> = {
+      lvl1: { id: 'lvl1', type: 'level', name: 'L1', parentId: null, elevation: 0, height: 2.74 },
+      lvl2: { id: 'lvl2', type: 'level', name: 'L2', parentId: null, elevation: 2.74, height: 3.2 },
+      wall_u: { id: 'wall_u', type: 'wall', parentId: 'lvl2', start: [0, 0], end: [9, 0], height: 3.2, thickness: 0.2 },
+      roof_u: { id: 'roof_u', type: 'roof', parentId: 'lvl2', roofType: 'gable', width: 11, depth: 7, pitch: 28, position: [0, 5.94, 0] },
+      roof_null: { id: 'roof_null', type: 'roof', parentId: null, roofType: 'gable', width: 12, depth: 8, pitch: 26, position: [0, 5.94, 0] },
+    }
+    const uWallOp = surfacesAgentOperations.surfaces_apply_wall_finish(
+      twoStory as never,
+      { hostWallId: 'wall_u', side: 'exterior', jobDomain: 'siding' },
+      { activeLevelId: 'lvl1' },
+    )
+    const uWallNode = uWallOp.changes.create![0]!.node as unknown as Record<string, unknown>
+    expect(uWallOp.result.levelId).toBe('lvl2')
+    expect(uWallNode.end).toEqual([9, 0])
+    expect(uWallNode.heightM).toBe(3.2)
+
+    const uRoofOp = surfacesAgentOperations.surfaces_apply_roof_finish(
+      twoStory as never,
+      { hostRoofId: 'roof_u', roofingKind: 'standing-seam-metal' },
+      { activeLevelId: 'lvl1' },
+    )
+    expect(uRoofOp.result.levelId).toBe('lvl2')
+    expect((uRoofOp.changes.create![0]!.node as unknown as Record<string, unknown>).widthM).toBe(11)
+
+    // Single-level autopopulate on Level 1 must NOT pull building-level (parentId: null) roof onto Level 1
+    const lvl1Plan = planSurfacesAutoPopulate(twoStory, { levelId: 'lvl1' })
+    expect(lvl1Plan.counts.roofFinishes).toBe(0)
+
+    // 6. Auto-populated garage floor (with roomId) + MCP ceiling (without roomId) passes audit AND updates roomSchedule ceilingSpec
+    const garageSplit: Record<string, SceneNodeLike> = {
+      lvl1: { id: 'lvl1', type: 'level', name: 'L1', parentId: null, elevation: 0, height: 2.74 },
+      z_gar: { id: 'z_gar', type: 'zone', parentId: 'lvl1', name: 'Garage', polygon: [[0, 0], [6, 0], [6, 6], [0, 6]] },
+      fl_gar: {
+        id: 'fl_gar',
+        type: 'surfaces:floor-finish',
+        parentId: 'lvl1',
+        roomId: 'z_gar',
+        roomName: 'Garage',
+        roomKind: 'garage',
+        polygon: [[0, 0], [6, 0], [6, 6], [0, 6]],
+        jobDomain: 'flooring',
+        flooringKind: 'epoxy-garage-floor',
+        includeCeilingDrywall: false,
+      },
+    }
+    const mcpGarageCeil = surfacesAgentOperations.surfaces_apply_floor_finish(
+      garageSplit as never,
+      { levelId: 'lvl1', roomName: 'Garage', roomKind: 'garage', jobDomain: 'ceiling' },
+      { activeLevelId: 'lvl1' },
+    )
+    const ceilNode = mcpGarageCeil.changes.create![0]!.node as unknown as SceneNodeLike
+    expect(ceilNode.ceilingSystem).toBe('drywall-flat')
+    expect(ceilNode.ceilingDrywallBoard).toBe('fire-rated-type-x-5/8')
+    const combinedGarage = { ...garageSplit, [ceilNode.id]: ceilNode }
+    expect(auditSceneSurfaces(combinedGarage).passed).toBe(true)
+    const garSched = buildSurfacesSchedule(combinedGarage)
+    expect(garSched.roomSchedule.find((r) => r.roomId === 'z_gar')?.ceilingSpec).toContain('fire-rated-type-x-5/8')
+
+    // 7. MCP wet-area floor & wall tile default to includeWaterproofing: true, while raw node omitting it matches audit & BOM (both false)
+    const mcpPool = surfacesAgentOperations.surfaces_apply_floor_finish(
+      garageSplit as never,
+      { levelId: 'lvl1', roomName: 'Pool', roomKind: 'exterior', jobDomain: 'tiling', tileAreaKind: 'pool-waterline' },
+      { activeLevelId: 'lvl1' },
+    )
+    expect((mcpPool.changes.create![0]!.node as unknown as Record<string, unknown>).includeWaterproofing).toBe(true)
+
+    const rawUnwaterproofedWall: Record<string, SceneNodeLike> = {
+      lvl1: { id: 'lvl1', type: 'level', name: 'L1', parentId: null },
+      wt: {
+        id: 'wt',
+        type: 'surfaces:wall-finish',
+        parentId: 'lvl1',
+        side: 'interior',
+        jobDomain: 'tiling',
+        start: [0, 0],
+        end: [3, 0],
+        heightM: 2.4,
+        tileAreaKind: 'shower-surround',
+      },
+    }
+    expect(auditSceneSurfaces(rawUnwaterproofedWall).findings.some((f) => f.ruleId === 'SRF-TCNA-WET-WATERPROOFING')).toBe(true)
+    expect(
+      buildSurfacesSchedule(rawUnwaterproofedWall).evaluatedJobs[0]!.job.lines.some((l) => l.ruleId === 'waterproofing'),
+    ).toBe(false)
   })
 })
