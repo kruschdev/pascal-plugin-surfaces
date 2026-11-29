@@ -106,9 +106,12 @@ function buildProceduralMaps(
   const albedo = new Uint8Array(size * size * 4)
   const bump = new Uint8Array(size * size * 4)
   const c = new Color(baseColor)
-  const br = c.r * 255
-  const bg = c.g * 255
-  const bb = c.b * 255
+  // Three.js Color stores linear-sRGB internally; convert to sRGB before writing into an SRGBColorSpace DataTexture
+  const srgb = { r: 0, g: 0, b: 0 }
+  c.getRGB(srgb, SRGBColorSpace)
+  const br = srgb.r * 255
+  const bg = srgb.g * 255
+  const bb = srgb.b * 255
 
   for (let y = 0; y < size; y++) {
     const v = y / size
@@ -447,6 +450,13 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
       ...(map ? { map, bumpMap, bumpScale } : {}),
       ...(doubleSided ? { side: DoubleSide } : {}),
     })
+    if (map || bumpMap) {
+      // Auto-free procedural DataTextures whenever Pascal's disposeObject3DResources calls material.dispose()
+      mat.addEventListener('dispose', () => {
+        map?.dispose()
+        bumpMap?.dispose()
+      })
+    }
     created.push(mat)
     return mat
   }
@@ -490,43 +500,43 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
       return make({ color: '#f1f5f9', roughness: 0.65 })
     },
     sidingFor(kind, colorHex) {
-      const pat: SurfaceTexturePattern =
-        kind === 'board-and-batten'
-          ? 'board-batten'
-          : kind === 'metal-standing-seam-wall'
-            ? 'standing-seam'
-            : kind === 'stucco-3coat'
-              ? 'stucco-grain'
-              : kind === 'brick-veneer'
-                ? 'brick-bond'
-                : 'lap-siding'
-      if (colorHex) {
-        return make({
-          color: colorHex,
-          roughness: kind === 'metal-standing-seam-wall' ? 0.36 : 0.68,
-          metalness: kind === 'metal-standing-seam-wall' ? 0.72 : 0,
-          pattern: pat,
-          bumpScale: 0.022,
-        })
+      let spec: {
+        color: string
+        roughness: number
+        metalness?: number
+        pattern: SurfaceTexturePattern
+        bumpScale: number
       }
       switch (kind) {
         case 'vinyl-lap':
-          return make({ color: '#cbd5e1', roughness: 0.55, pattern: 'lap-siding', bumpScale: 0.018 })
+          spec = { color: '#cbd5e1', roughness: 0.55, pattern: 'lap-siding', bumpScale: 0.018 }
+          break
         case 'cedar-wood-lap':
-          return make({ color: '#a36437', roughness: 0.76, pattern: 'lap-siding', bumpScale: 0.024 })
+          spec = { color: '#a36437', roughness: 0.76, pattern: 'lap-siding', bumpScale: 0.024 }
+          break
         case 'board-and-batten':
-          return make({ color: '#e5e7eb', roughness: 0.68, pattern: 'board-batten', bumpScale: 0.026 })
+          spec = { color: '#e5e7eb', roughness: 0.68, pattern: 'board-batten', bumpScale: 0.026 }
+          break
         case 'engineered-wood-smartside':
-          return make({ color: '#8d7b68', roughness: 0.72, pattern: 'lap-siding', bumpScale: 0.022 })
+          spec = { color: '#8d7b68', roughness: 0.72, pattern: 'lap-siding', bumpScale: 0.022 }
+          break
         case 'stucco-3coat':
-          return make({ color: '#e6decb', roughness: 0.88, pattern: 'stucco-grain', bumpScale: 0.015 })
+          spec = { color: '#e6decb', roughness: 0.88, pattern: 'stucco-grain', bumpScale: 0.015 }
+          break
         case 'metal-standing-seam-wall':
-          return make({ color: '#334155', roughness: 0.36, metalness: 0.72, pattern: 'standing-seam', bumpScale: 0.024 })
+          spec = { color: '#334155', roughness: 0.36, metalness: 0.72, pattern: 'standing-seam', bumpScale: 0.024 }
+          break
         case 'brick-veneer':
-          return make({ color: '#a84432', roughness: 0.80, pattern: 'brick-bond', bumpScale: 0.028 })
+          spec = { color: '#a84432', roughness: 0.80, pattern: 'brick-bond', bumpScale: 0.028 }
+          break
         default:
-          return make({ color: '#6c7c8c', roughness: 0.70, pattern: 'lap-siding', bumpScale: 0.022 })
+          spec = { color: '#6c7c8c', roughness: 0.70, pattern: 'lap-siding', bumpScale: 0.022 }
+          break
       }
+      return make({
+        ...spec,
+        color: colorHex || spec.color,
+      })
     },
     stoneVeneerFor(kind) {
       switch (kind) {

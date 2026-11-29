@@ -167,26 +167,30 @@ export default function SurfacesScheduleView() {
       id: r.id.trim() || `mat_${idx + 1}`,
       factor: typeof r.factor === 'number' && Number.isFinite(r.factor) && r.factor > 0 ? r.factor : 1,
     }))
-    const outcome = surfacesAgentOperations.surfaces_define_recipe(
-      nodes,
-      {
-        levelId: selectedLevelId ?? undefined,
-        recipeId: cleanId,
-        domain: newRecipeDomain,
-        label: newRecipeLabel.trim() || cleanId,
-        defaultWastePct: Math.max(0, Math.min(50, Number.isFinite(newRecipeWaste) ? newRecipeWaste : 10)),
-        rules: sanitizedRules,
-      },
-      { activeLevelId: selectedLevelId ?? null },
-    )
-    runAsSingleSceneHistoryStep(useScene, () => {
-      if (outcome.changes.create?.length) createNodes(outcome.changes.create as never)
-      if (outcome.changes.update?.length) {
-        updateNodes(outcome.changes.update.map((u) => ({ id: u.id, data: u.patch })) as never)
-      }
-    })
-    setSelectedRecipeId(outcome.result.recipeId)
-    setRecipeStatus(`Saved recipe "${outcome.result.recipeId}" (${outcome.result.ruleCount} material rule(s)) to scene.`)
+    try {
+      const outcome = surfacesAgentOperations.surfaces_define_recipe(
+        nodes,
+        {
+          levelId: selectedLevelId ?? undefined,
+          recipeId: cleanId,
+          domain: newRecipeDomain,
+          label: newRecipeLabel.trim() || cleanId,
+          defaultWastePct: Math.max(0, Math.min(50, Number.isFinite(newRecipeWaste) ? newRecipeWaste : 10)),
+          rules: sanitizedRules,
+        },
+        { activeLevelId: selectedLevelId ?? null },
+      )
+      runAsSingleSceneHistoryStep(useScene, () => {
+        if (outcome.changes.create?.length) createNodes(outcome.changes.create as never)
+        if (outcome.changes.update?.length) {
+          updateNodes(outcome.changes.update.map((u) => ({ id: u.id, data: u.patch })) as never)
+        }
+      })
+      setSelectedRecipeId(outcome.result.recipeId)
+      setRecipeStatus(`Saved recipe "${outcome.result.recipeId}" (${outcome.result.ruleCount} material rule(s)) to scene.`)
+    } catch (err) {
+      setRecipeStatus(`Error: ${err instanceof Error ? err.message : 'Unable to save custom recipe.'}`)
+    }
   }
 
   const downloadBomCsv = () => {
@@ -398,7 +402,11 @@ export default function SurfacesScheduleView() {
                 Save Recipe to Scene
               </button>
             </div>
-            {recipeStatus && <div style={{ fontSize: 11, color: '#4ade80' }}>{recipeStatus}</div>}
+            {recipeStatus && (
+              <div style={{ fontSize: 11, color: recipeStatus.startsWith('Error:') ? '#f87171' : '#4ade80' }}>
+                {recipeStatus}
+              </div>
+            )}
           </div>
 
           {recipes.map((rec) => (

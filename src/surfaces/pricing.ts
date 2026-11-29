@@ -2,7 +2,7 @@
  * Consolidated Priced Surfaces BOM & CSV Export (`src/surfaces/pricing.ts`).
  *
  * Rolls up every `EvaluatedMaterialLine` produced by the Declarative Job-Driven Material
- * Recipe Engine across all 10 surface domains, grouping by SKU with per-domain subtotals,
+ * Recipe Engine across all 15 surface domains, grouping by SKU with per-domain subtotals,
  * material markup, sales tax, and labor hours.
  *
  * Pure framework-free TypeScript: zero `three`, `react`, `@pascal-app/*`, `next`, or `node:*`.
@@ -193,10 +193,10 @@ export function formatSurfacesBomCsv(bom: SurfacesBomResult): string {
     ].join(','),
   )
   if (bom.markupUsd > 0) {
-    rows.push(`"MATERIAL MARKUP","","","","","","",${bom.markupUsd.toFixed(2)},0.00,0.00,${bom.markupUsd.toFixed(2)}`)
+    rows.push(`"MATERIAL MARKUP","","","","","","","","","",${bom.markupUsd.toFixed(2)}`)
   }
   if (bom.taxUsd > 0) {
-    rows.push(`"SALES TAX","","","","","","",${bom.taxUsd.toFixed(2)},0.00,0.00,${bom.taxUsd.toFixed(2)}`)
+    rows.push(`"SALES TAX","","","","","","","","","",${bom.taxUsd.toFixed(2)}`)
   }
   rows.push(`"TOTAL","","","","","","",${bom.subtotalMaterialUsd.toFixed(2)},${bom.totalLaborHours.toFixed(2)},${bom.subtotalLaborUsd.toFixed(2)},${bom.grandTotalUsd.toFixed(2)}`)
   return [header, ...rows].join('\n')

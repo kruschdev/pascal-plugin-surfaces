@@ -116,6 +116,20 @@ export const surfacesAgentOperations = {
           headYM: o.headYM,
         }))
 
+    const sheathingKind = String(input.sheathingKind ?? 'osb-7/16')
+    const defaultWrb =
+      jobDomain === 'stone-veneer'
+        ? 'grade-d-2layer'
+        : sheathingKind.startsWith('zip-system')
+          ? 'zip-integrated-tape'
+          : 'tyvek-housewrap'
+    const resolvedColorHex =
+      typeof input.colorHex === 'string' && input.colorHex
+        ? input.colorHex
+        : jobDomain === 'siding' || jobDomain === 'trim'
+          ? undefined
+          : '#f1efe8'
+
     const node = {
       object: 'node',
       id,
@@ -152,10 +166,10 @@ export const surfacesAgentOperations = {
       paintTier: 'mid-tier',
       paintCoats: input.paintCoats ?? 2,
       includePrimer: input.includePrimer ?? true,
-      colorHex: input.colorHex ?? '#f1efe8',
+      ...(resolvedColorHex !== undefined ? { colorHex: resolvedColorHex } : {}),
       includeSheathing: input.includeSheathing ?? true,
-      sheathingKind: input.sheathingKind ?? 'osb-7/16',
-      wrbKind: input.wrbKind ?? (jobDomain === 'stone-veneer' ? 'grade-d-2layer' : 'tyvek-housewrap'),
+      sheathingKind,
+      wrbKind: input.wrbKind ?? defaultWrb,
       sidingKind: input.sidingKind ?? 'fiber-cement-lap',
       stoneVeneerKind: input.stoneVeneerKind,
       insulationKind: input.insulationKind,
@@ -165,6 +179,7 @@ export const surfacesAgentOperations = {
       ...(input.tileSize ? { tileSize: input.tileSize } : {}),
       ...(input.tileAreaKind ? { tileAreaKind: input.tileAreaKind } : {}),
       ...(input.groutKind ? { groutKind: input.groutKind } : {}),
+      ...(typeof input.includeWaterproofing === 'boolean' ? { includeWaterproofing: input.includeWaterproofing } : {}),
       ...(input.panelingKind ? { panelingKind: input.panelingKind } : {}),
       ...(input.plasterKind ? { plasterKind: input.plasterKind } : {}),
       ...(input.trimPackage ? { trimPackage: input.trimPackage } : {}),
@@ -190,7 +205,26 @@ export const surfacesAgentOperations = {
     if (!levelId) refuse('level_not_found', 'No level found in scene to host floor finish.')
     const id = deterministicId('srffl', nodes)
     const roomName = String(input.roomName ?? 'Living Room')
+    const roomKind = String(input.roomKind ?? 'living')
     const jobDomain = String(input.jobDomain ?? 'flooring')
+    const flooringKind = String(input.flooringKind ?? 'solid-hardwood')
+    const tileAreaKind = String(input.tileAreaKind ?? 'floor')
+    const defaultInstallMethod =
+      flooringKind === 'lvp-click-lock' || flooringKind === 'laminate' || flooringKind === 'cork'
+        ? 'click-lock'
+        : flooringKind === 'engineered-hardwood'
+          ? 'float'
+          : flooringKind === 'carpet'
+            ? 'stretch'
+            : flooringKind === 'natural-stone-floor'
+              ? 'thinset'
+              : flooringKind === 'epoxy-garage-floor' || flooringKind === 'polished-concrete'
+                ? 'coat'
+                : 'nail-down'
+    const isNonFloorTileArea =
+      jobDomain === 'tiling' && tileAreaKind !== 'floor' && tileAreaKind !== 'shower-floor'
+    const defaultSubstrateWood =
+      jobDomain !== 'decking' && tileAreaKind !== 'pool-waterline' && roomKind !== 'garage'
     const name = String(input.name ?? `${roomName} (${jobDomain})`)
 
     const node = {
@@ -202,21 +236,21 @@ export const surfacesAgentOperations = {
       visible: true,
       metadata: {},
       roomName,
-      roomKind: String(input.roomKind ?? 'living'),
+      roomKind,
       polygon: input.polygon ?? [[0, 0], [4, 0], [4, 4], [0, 4]],
       elevationY: 0.015,
       ceilingHeightM: 2.7432,
       jobDomain,
-      flooringKind: input.flooringKind ?? 'solid-hardwood',
-      installMethod: 'nail-down',
+      flooringKind,
+      installMethod: input.installMethod ?? defaultInstallMethod,
       flooringPattern: input.flooringPattern ?? 'straight',
       needsLeveling: false,
-      substrateWood: true,
-      substrateConcrete: false,
+      substrateWood: typeof input.substrateWood === 'boolean' ? input.substrateWood : defaultSubstrateWood,
+      substrateConcrete: typeof input.substrateConcrete === 'boolean' ? input.substrateConcrete : roomKind === 'garage',
       includeVaporBarrier: true,
       tileMaterial: input.tileMaterial ?? 'porcelain',
       tileSize: input.tileSize ?? '12x24',
-      tileAreaKind: input.tileAreaKind ?? 'floor',
+      tileAreaKind,
       tilePattern: 'brick-offset',
       groutKind: input.groutKind ?? 'sanded',
       includeBackerBoard: input.includeBackerBoard ?? true,
@@ -225,7 +259,7 @@ export const surfacesAgentOperations = {
       includeCeilingDrywall:
         typeof input.includeCeilingDrywall === 'boolean'
           ? input.includeCeilingDrywall
-          : jobDomain !== 'decking',
+          : jobDomain !== 'decking' && !isNonFloorTileArea,
       ceilingSystem:
         input.ceilingSystem ?? (jobDomain === 'ceiling' ? 'act-drop-2x2' : 'drywall-flat'),
       ceilingDrywallBoard: 'standard-1/2',
@@ -255,6 +289,11 @@ export const surfacesAgentOperations = {
     const id = deterministicId('srfrf', nodes)
     const roofingKind = String(input.roofingKind ?? 'asphalt-architectural')
     const name = String(input.name ?? `Roof Finish (${roofingKind})`)
+    const hostRoofId = typeof input.hostRoofId === 'string' && input.hostRoofId ? input.hostRoofId : undefined
+    const hostRoof = hostRoofId
+      ? extractBuildingSurfaceAnatomy(asRecord(nodes)).roofPlanes.find((r) => r.id === hostRoofId)
+      : undefined
+    const resolvedRoofType = String(input.roofType ?? hostRoof?.roofType ?? 'gable')
 
     const node = {
       object: 'node',
@@ -264,13 +303,13 @@ export const surfacesAgentOperations = {
       parentId: levelId,
       visible: true,
       metadata: {},
-      hostRoofId: input.hostRoofId,
-      position: input.position ?? [0, 2.8, 0],
-      rotation: 0,
-      roofType: input.roofType ?? 'gable',
-      widthM: typeof input.widthM === 'number' ? input.widthM : 10,
-      depthM: typeof input.depthM === 'number' ? input.depthM : 8,
-      pitchDeg: typeof input.pitchDeg === 'number' ? input.pitchDeg : 26.57,
+      hostRoofId,
+      position: input.position ?? (hostRoof ? [hostRoof.cx, hostRoof.eaveY, hostRoof.cz] : [0, 2.8, 0]),
+      rotation: typeof input.rotation === 'number' ? input.rotation : (hostRoof?.yaw ?? 0),
+      roofType: resolvedRoofType,
+      widthM: typeof input.widthM === 'number' ? input.widthM : (hostRoof?.widthM ?? 10),
+      depthM: typeof input.depthM === 'number' ? input.depthM : (hostRoof?.depthM ?? 8),
+      pitchDeg: typeof input.pitchDeg === 'number' ? input.pitchDeg : (hostRoof?.pitchDeg ?? 26.57),
       roofingKind,
       underlaymentKind: 'synthetic',
       nailPattern: 'standard-4',
@@ -278,15 +317,15 @@ export const surfacesAgentOperations = {
       roofSheathingKind: 'osb-5/8',
       includeIceShield: input.includeIceShield ?? true,
       includeDripEdge: true,
-      includeRidgeVent: input.roofType !== 'flat',
+      includeRidgeVent: resolvedRoofType !== 'flat',
       hasSoffitIntake:
         typeof input.includeSoffitFascia === 'boolean'
           ? input.includeSoffitFascia
-          : input.roofType !== 'flat',
+          : resolvedRoofType !== 'flat',
       includeSoffitFascia:
         typeof input.includeSoffitFascia === 'boolean'
           ? input.includeSoffitFascia
-          : input.roofType !== 'flat',
+          : resolvedRoofType !== 'flat',
       soffitFasciaKind: input.soffitFasciaKind ?? 'vinyl-vented-soffit',
       pipeBoots: typeof input.pipeBoots === 'number' ? input.pipeBoots : 2,
       ...(typeof input.customRecipeId === 'string' && input.customRecipeId ? { customRecipeId: input.customRecipeId } : {}),

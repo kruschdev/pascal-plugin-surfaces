@@ -111,8 +111,10 @@ export const surfacesWallFinishParametrics: ParametricDescriptor<SurfacesWallFin
       ],
     },
     {
-      label: 'Wall Paneling, Specialty Plasters & Trim',
+      label: 'Wall Paneling, Specialty Plasters, Tile & Trim',
       fields: [
+        { key: 'tileMaterial', kind: 'enum', options: [...TileMaterialEnum.options] },
+        { key: 'tileAreaKind', kind: 'enum', options: [...TileAreaEnum.options] },
         { key: 'panelingKind', kind: 'enum', options: [...WallPanelingKindEnum.options] },
         { key: 'plasterKind', kind: 'enum', options: [...PlasterKindEnum.options] },
         { key: 'trimPackage', kind: 'enum', options: [...TrimPackageKindEnum.options] },

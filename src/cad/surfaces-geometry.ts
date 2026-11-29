@@ -84,26 +84,32 @@ function resolveDisjointWallHoles(
   }
   if (raw.length <= 1) return raw
 
-  // Merge overlapping or touching rectangles so Three.js Shape.holes are guaranteed disjoint
-  raw.sort((a, b) => a.u0 - b.u0 || a.y0 - b.y0)
+  // Transitive fixed-point merge of overlapping/touching rectangles so Three.js Shape.holes are guaranteed disjoint
   const pad = 0.015
-  const merged: WallRectHole[] = []
-  for (const cur of raw) {
-    let absorbed = false
-    for (const prev of merged) {
-      const overlapU = cur.u0 <= prev.u1 + pad && cur.u1 >= prev.u0 - pad
-      const overlapY = cur.y0 <= prev.y1 + pad && cur.y1 >= prev.y0 - pad
-      if (overlapU && overlapY) {
-        prev.u0 = Math.min(prev.u0, cur.u0)
-        prev.u1 = Math.max(prev.u1, cur.u1)
-        prev.y0 = Math.min(prev.y0, cur.y0)
-        prev.y1 = Math.max(prev.y1, cur.y1)
-        absorbed = true
-        break
+  const merged: WallRectHole[] = raw.map((r) => ({ ...r }))
+  let changed = true
+  while (changed) {
+    changed = false
+    for (let i = 0; i < merged.length; i++) {
+      const a = merged[i]!
+      for (let j = i + 1; j < merged.length; j++) {
+        const b = merged[j]!
+        const overlapU = a.u0 <= b.u1 + pad && a.u1 >= b.u0 - pad
+        const overlapY = a.y0 <= b.y1 + pad && a.y1 >= b.y0 - pad
+        if (overlapU && overlapY) {
+          a.u0 = Math.min(a.u0, b.u0)
+          a.u1 = Math.max(a.u1, b.u1)
+          a.y0 = Math.min(a.y0, b.y0)
+          a.y1 = Math.max(a.y1, b.y1)
+          merged.splice(j, 1)
+          changed = true
+          break
+        }
       }
+      if (changed) break
     }
-    if (!absorbed) merged.push({ ...cur })
   }
+  merged.sort((a, b) => a.u0 - b.u0 || a.y0 - b.y0)
   return merged
 }
 
@@ -167,25 +173,37 @@ function createPunchedWallSkinGeometry(
   return extrude
 }
 
-function computeBaseTrimSpans(lenM: number, openings?: readonly WallOpeningHole[]): Array<{ u0: number; u1: number }> {
-  const doorGaps: Array<{ u0: number; u1: number }> = []
+function computeHorizontalTrimSpans(
+  lenM: number,
+  yMin: number,
+  yMax: number,
+  openings?: readonly WallOpeningHole[],
+): Array<{ u0: number; u1: number }> {
+  const gaps: Array<{ u0: number; u1: number }> = []
   for (const op of openings ?? []) {
-    const sill = safeNum(op.sillYM, 0, 0, 10)
-    if (sill > 0.08) continue
+    const sill = safeNum(op.sillYM, 0, 0, 20)
+    const head = safeNum(op.headYM, 0, 0, 20)
+    const oy0 = Math.min(sill, head)
+    const oy1 = Math.max(sill, head)
+    if (oy1 <= yMin || oy0 >= yMax) continue
     const u0 = safeNum(Math.min(op.startU, op.endU), 0, 0, lenM)
     const u1 = safeNum(Math.max(op.startU, op.endU), 0, 0, lenM)
-    if (u1 - u0 >= 0.15) doorGaps.push({ u0, u1 })
+    if (u1 - u0 >= 0.15) gaps.push({ u0, u1 })
   }
-  if (doorGaps.length === 0) return [{ u0: 0, u1: lenM }]
-  doorGaps.sort((a, b) => a.u0 - b.u0)
+  if (gaps.length === 0) return [{ u0: 0, u1: lenM }]
+  gaps.sort((a, b) => a.u0 - b.u0)
   const spans: Array<{ u0: number; u1: number }> = []
   let cursor = 0
-  for (const g of doorGaps) {
+  for (const g of gaps) {
     if (g.u0 - cursor > 0.05) spans.push({ u0: cursor, u1: g.u0 })
     cursor = Math.max(cursor, g.u1)
   }
   if (lenM - cursor > 0.05) spans.push({ u0: cursor, u1: lenM })
   return spans
+}
+
+function computeBaseTrimSpans(lenM: number, openings?: readonly WallOpeningHole[]): Array<{ u0: number; u1: number }> {
+  return computeHorizontalTrimSpans(lenM, -0.01, 0.08, openings)
 }
 
 export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
@@ -242,11 +260,16 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
         crownMesh.position.set(0, heightM - crownH / 2, zOffset)
         container.add(crownMesh)
       }
-      // Chair rail at 0.91m height for luxury wainscot package
+      // Chair rail at 0.91m height for luxury wainscot package (split cleanly around doors/windows)
       if (hasChairRail && heightM >= 1.5) {
-        const railMesh = new Mesh(new BoxGeometry(lenM, 0.075, trimDepth + 0.004), trimMat)
-        railMesh.position.set(0, 0.914, zOffset)
-        container.add(railMesh)
+        const railY = 0.914
+        const railH = 0.075
+        for (const span of computeHorizontalTrimSpans(lenM, railY - railH / 2, railY + railH / 2, params.openings)) {
+          const spanW = span.u1 - span.u0
+          const railMesh = new Mesh(new BoxGeometry(spanW, railH, trimDepth + 0.004), trimMat)
+          railMesh.position.set((span.u0 + span.u1) / 2 - lenM / 2, railY, zOffset)
+          container.add(railMesh)
+        }
       }
       // Door & window perimeter casing frames around openings
       const casingW = 0.089
@@ -351,8 +374,10 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
         ? 'surfaces-ceiling-finish-cad'
         : 'surfaces-floor-finish-cad'
 
-  const poly = params.polygon
-  if (poly.length < 3) return group
+  const rawPoly = params.polygon
+  if (!Array.isArray(rawPoly) || rawPoly.length < 3) return group
+  const poly: Vec2[] = rawPoly.map((p) => [safeNum(p[0], 0), safeNum(p[1], 0)])
+  const elevationY = safeNum(params.elevationY, 0.015, -50, 100)
   const pool = createSurfacesMaterialPool()
 
   // Swimming pool / spa surfaces: hollow perimeter bullnose travertine coping + recessed
@@ -396,12 +421,13 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
       const midZ = (a[1] + b[1]) / 2
 
       // Outer bullnose travertine coping stone framing the deck perimeter of the pool
+      // Alternating 0.5mm micro-step prevents coplanar corner Z-fighting where adjacent stones meet
       const copingLen = segLen + copingW
       const copingGeom = applyWorldMeterBoxUvs(new BoxGeometry(copingLen, copingH, copingW), copingLen, copingH, copingW)
       const copingMesh = new Mesh(copingGeom, copingMat)
       copingMesh.position.set(
         midX - inNx * (copingW * 0.42),
-        params.elevationY + copingH / 2,
+        elevationY + copingH / 2 + (i % 2) * 0.0005,
         midZ - inNz * (copingW * 0.42),
       )
       copingMesh.rotation.y = yaw
@@ -412,7 +438,7 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
       const tileMesh = new Mesh(tileGeom, waterlineMat)
       tileMesh.position.set(
         midX + inNx * (tileBandT / 2),
-        params.elevationY - tileBandH / 2,
+        elevationY - tileBandH / 2,
         midZ + inNz * (tileBandT / 2),
       )
       tileMesh.rotation.y = yaw
@@ -452,7 +478,7 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
   mesh.position.y =
     params.jobDomain === 'ceiling'
       ? safeNum(params.ceilingHeightM, 2.7432, 1.5, 8) - thicknessM
-      : params.elevationY
+      : elevationY
   group.add(mesh)
   return group
 }
@@ -569,14 +595,14 @@ export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
   const mat = pool.stoneSlabFor(params.slabKind)
 
   // Primary stone slab resting at local y = 0..thickM
-  const slab = new Mesh(new BoxGeometry(lenM, thickM, depthM), mat)
+  const slab = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(lenM, thickM, depthM), lenM, thickM, depthM), mat)
   slab.position.set(0, thickM / 2, 0)
   group.add(slab)
 
   // Mitered waterfall skirt edge if selected
   if (params.edgeProfile === 'mitered-waterfall') {
     const skirtH = 0.065
-    const frontEdge = new Mesh(new BoxGeometry(lenM, skirtH, 0.02), mat)
+    const frontEdge = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(lenM, skirtH, 0.02), lenM, skirtH, 0.02), mat)
     frontEdge.position.set(0, thickM - skirtH / 2, depthM / 2 - 0.01)
     group.add(frontEdge)
   }
@@ -584,7 +610,7 @@ export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
   // Optional 4" or 18" stone/tile backsplash strip along back edge
   if (params.includeBacksplash) {
     const bsH = 0.457 // 18" standard backsplash
-    const bs = new Mesh(new BoxGeometry(lenM, bsH, 0.018), mat)
+    const bs = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(lenM, bsH, 0.018), lenM, bsH, 0.018), mat)
     bs.position.set(0, thickM + bsH / 2, -depthM / 2 + 0.009)
     group.add(bs)
   }
@@ -726,7 +752,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
     for (const l of layers) {
       const w = totalW * l.wFrac
       const h = totalH * l.hFrac
-      const mesh = new Mesh(new BoxGeometry(w, h, l.depth), l.mat)
+      const mesh = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(w, h, l.depth), w, h, l.depth), l.mat)
       mesh.position.set(-totalW / 2 + w / 2, h / 2, z + l.depth / 2)
       group.add(mesh)
       z += l.depth + 0.002
@@ -747,7 +773,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
     for (const l of layers) {
       const w = totalW * l.wFrac
       const h = totalH * l.hFrac
-      const mesh = new Mesh(new BoxGeometry(w, h, l.depth), l.mat)
+      const mesh = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(w, h, l.depth), w, h, l.depth), l.mat)
       mesh.position.set(-totalW / 2 + w / 2, h / 2, z + l.depth / 2)
       group.add(mesh)
       z += l.depth + 0.002
@@ -766,7 +792,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
     for (const l of layers) {
       const w = totalW * l.wFrac
       const d = 1.0 * l.zFrac
-      const mesh = new Mesh(new BoxGeometry(w, l.depth, d), l.mat)
+      const mesh = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(w, l.depth, d), w, l.depth, d), l.mat)
       mesh.position.set(-totalW / 2 + w / 2, y + l.depth / 2, -0.5 + d / 2)
       group.add(mesh)
       y += l.depth + 0.004
@@ -786,7 +812,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
     for (const l of layers) {
       const w = totalW * l.wFrac
       const d = 1.0 * l.zFrac
-      const mesh = new Mesh(new BoxGeometry(w, l.depth, d), l.mat)
+      const mesh = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(w, l.depth, d), w, l.depth, d), l.mat)
       mesh.position.set(-totalW / 2 + w / 2, y + l.depth / 2, -0.5 + d / 2)
       group.add(mesh)
       y += l.depth + 0.003
@@ -806,7 +832,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
     for (const l of layers) {
       const w = totalW * l.wFrac
       const d = 1.0 * l.zFrac
-      const mesh = new Mesh(new BoxGeometry(w, l.depth, d), l.mat)
+      const mesh = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(w, l.depth, d), w, l.depth, d), l.mat)
       mesh.position.set(-totalW / 2 + w / 2, y + l.depth / 2, -0.5 + d / 2)
       group.add(mesh)
       y += l.depth + 0.004
@@ -825,7 +851,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
     for (const l of layers) {
       const w = totalW * l.wFrac
       const d = 1.0 * l.zFrac
-      const mesh = new Mesh(new BoxGeometry(w, l.depth, d), l.mat)
+      const mesh = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(w, l.depth, d), w, l.depth, d), l.mat)
       mesh.position.set(-totalW / 2 + w / 2, y + l.depth / 2, -0.5 + d / 2)
       group.add(mesh)
       y += l.depth + 0.004
@@ -847,7 +873,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
   for (const l of layers) {
     const w = totalW * l.wFrac
     const h = totalH * l.hFrac
-    const mesh = new Mesh(new BoxGeometry(w, h, l.depth), l.mat)
+    const mesh = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(w, h, l.depth), w, h, l.depth), l.mat)
     mesh.position.set(-totalW / 2 + w / 2, h / 2, z + l.depth / 2)
     group.add(mesh)
     z += l.depth + 0.002

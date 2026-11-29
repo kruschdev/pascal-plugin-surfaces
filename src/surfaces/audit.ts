@@ -278,6 +278,32 @@ export function auditSceneSurfaces(
           )
         }
       }
+      if (domain === 'tiling') {
+        const areaKind = String(n.tileAreaKind ?? 'accent-wall') as TileAreaKind
+        const tileMat = String(n.tileMaterial ?? 'ceramic')
+        const groutKind = String(n.groutKind ?? 'unsanded')
+        const hasWaterproofing = Boolean(n.includeWaterproofing)
+        if (WET_TILE_AREAS.has(areaKind) && !hasWaterproofing) {
+          push(
+            'SRF-TCNA-WET-WATERPROOFING',
+            'error',
+            'TCNA B412 / IRC R702.4',
+            `Wet wall tile zone (${areaKind}) missing waterproofing membrane`,
+            'Shower surrounds, tub surrounds, and niches on wall-finish nodes require liquid or sheet waterproofing membrane.',
+            [n.id],
+          )
+        }
+        if ((tileMat === 'marble-tile' || tileMat === 'granite-tile' || tileMat === 'glass-mosaic') && groutKind === 'sanded') {
+          push(
+            'SRF-TCNA-MARBLE-GROUT',
+            'warning',
+            'TCNA / NSI',
+            `Sanded grout can scratch polished ${tileMat}`,
+            'Use unsanded or fine-aggregate non-scratch epoxy grout for polished marble, granite, or glass tile.',
+            [n.id],
+          )
+        }
+      }
     }
 
     // Exterior sheathing, siding, and stone veneer checks
@@ -348,6 +374,21 @@ export function auditSceneSurfaces(
           )
         }
       }
+    }
+  }
+
+  // Pre-collect compliant dedicated garage ceiling nodes so separate floor + ceiling nodes don't false-positive
+  const compliantGarageCeilingKeys = new Set<string>()
+  for (const n of all) {
+    if (n.type !== 'surfaces:floor-finish') continue
+    if (String(n.jobDomain ?? 'flooring') !== 'ceiling') continue
+    const rk = String(n.roomKind ?? 'other') as RoomKind
+    if (!FIRE_RATED_ROOMS.has(rk)) continue
+    const cSys = String(n.ceilingSystem ?? 'drywall-flat')
+    const cBoard = String(n.ceilingDrywallBoard ?? 'standard-1/2')
+    if (cSys === 'drywall-flat' && cBoard === 'fire-rated-type-x-5/8') {
+      const rKey = `${String(n.parentId ?? '')}::${String(n.roomId ?? n.roomName ?? '').toLowerCase()}`
+      compliantGarageCeilingKeys.add(rKey)
     }
   }
 
@@ -434,7 +475,9 @@ export function auditSceneSurfaces(
       }
     }
     if ((isRoomFloor || domain === 'ceiling') && FIRE_RATED_ROOMS.has(roomKind)) {
-      if (!hasActiveCeiling || ceilSys !== 'drywall-flat' || ceilBoard !== 'fire-rated-type-x-5/8') {
+      const rKey = `${String(n.parentId ?? '')}::${String(n.roomId ?? n.roomName ?? '').toLowerCase()}`
+      const satisfiedBySeparateCeiling = isRoomFloor && !hasActiveCeiling && compliantGarageCeilingKeys.has(rKey)
+      if (!satisfiedBySeparateCeiling && (!hasActiveCeiling || ceilSys !== 'drywall-flat' || ceilBoard !== 'fire-rated-type-x-5/8')) {
         push(
           'SRF-IRC-R302-6-GARAGE-CEILING',
           'error',

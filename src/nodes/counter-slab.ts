@@ -110,15 +110,26 @@ export function buildSurfacesCounterSlabFloorplan(
   const [cx, , cz] = node.position
   const hl = node.lengthM / 2
   const hd = node.depthM / 2
+  const yaw = typeof node.rotation === 'number' && Number.isFinite(node.rotation) ? node.rotation : 0
+  const cos = Math.cos(yaw)
+  const sin = Math.sin(yaw)
+  const localCorners: ReadonlyArray<readonly [number, number]> = [
+    [-hl, -hd],
+    [hl, -hd],
+    [hl, hd],
+    [-hl, hd],
+  ]
+  const corners: Array<[number, number]> = localCorners.map(([lx, lz]) => [
+    cx + lx * cos + lz * sin,
+    cz - lx * sin + lz * cos,
+  ])
   const stroke = node.slabKind.startsWith('marble-') ? '#c084fc' : '#64748b'
   return {
     kind: 'group',
-    children: [
-      { kind: 'line', x1: cx - hl, y1: cz - hd, x2: cx + hl, y2: cz - hd, stroke, strokeWidth: 0.03 },
-      { kind: 'line', x1: cx + hl, y1: cz - hd, x2: cx + hl, y2: cz + hd, stroke, strokeWidth: 0.03 },
-      { kind: 'line', x1: cx + hl, y1: cz + hd, x2: cx - hl, y2: cz + hd, stroke, strokeWidth: 0.03 },
-      { kind: 'line', x1: cx - hl, y1: cz + hd, x2: cx - hl, y2: cz - hd, stroke, strokeWidth: 0.03 },
-    ],
+    children: corners.map((a, i) => {
+      const b = corners[(i + 1) % corners.length]!
+      return { kind: 'line', x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke, strokeWidth: 0.03 }
+    }),
   }
 }
 
@@ -159,8 +170,6 @@ export const surfacesCounterSlabRenderDefinition: NodeDefinition<typeof Surfaces
   geometry: buildSurfacesCounterSlabGeometry,
   geometryKey: (n) =>
     JSON.stringify([
-      n.position,
-      n.rotation,
       n.lengthM,
       n.depthM,
       n.thicknessCm,

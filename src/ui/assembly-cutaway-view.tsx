@@ -40,7 +40,12 @@ function disposeGroup(group: Group): void {
     }
   })
   for (const geo of geometries) geo.dispose()
-  for (const mat of materials) mat.dispose()
+  for (const mat of materials) {
+    const texMat = mat as Material & { map?: { dispose: () => void } | null; bumpMap?: { dispose: () => void } | null }
+    texMat.map?.dispose()
+    texMat.bumpMap?.dispose()
+    mat.dispose()
+  }
 }
 
 const PRESET_OPTIONS: ReadonlyArray<{ id: CutawayPreset; label: string }> = [

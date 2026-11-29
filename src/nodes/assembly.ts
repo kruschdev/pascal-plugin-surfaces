@@ -154,8 +154,8 @@ export function buildSurfacesAssemblyGeometry(
     insulationKind: node.wallInsulationKind as InsulationKind,
     roofingKind: node.roofMaterial as RoofingKind,
   })
-  cutaway.position.set(node.position[0], node.position[1], node.position[2])
-  cutaway.rotation.y = node.rotation
+  // Pascal's ParametricNodeRenderer applies `node.position` and `node.rotation` on the host group;
+  // emit local-space cutaway geometry so transforms are never double-applied.
   cutaway.scale.setScalar(0.5)
   group.add(cutaway)
   return group
@@ -212,8 +212,6 @@ export const surfacesAssemblyRenderDefinition: NodeDefinition<typeof SurfacesAss
   geometry: buildSurfacesAssemblyGeometry,
   geometryKey: (n) =>
     JSON.stringify([
-      n.position,
-      n.rotation,
       n.exteriorSiding,
       n.exteriorSheathing,
       n.wallInsulationKind,

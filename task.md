@@ -47,3 +47,30 @@
 - [x] **BUG-C12**: Gated interior drywall/paint audit rules by `domain`, enforced `SRF-IRC-R302-6-GARAGE-CEILING` on disabled/non-drywall ceilings, gated ceiling sag/ACT checks on `hasActiveCeiling`, and linked `includeSoffitFascia` to `SRF-IRC-R806-VENT-BALANCE` — `src/surfaces/audit.ts`
 - [x] **BUG-C13**: Deferred `pool.metalFlashing()` in `buildRoofSurfaceCad` to eliminate orphaned GPU material leaks on `'conical'` and `'shed'` roofs — `src/cad/surfaces-geometry.ts`
 - [x] **OPT-C1..C9 & CON-C1..C5**: Distinct 2D floorplan strokes for all new domains; `totalMoldingLf`-scaled trim consumables & `'modern-minimal'` SKU; gypsum veneer sealer disabled; complete `decking:waterproof-membrane` recipe; vented `sf-vented-cedar` & rake J-channel; beadboard-only chair rail, stainblock wallpaper sizing, black slat screws, wet-room paneling warning; X+Z horizontal cutaway stepping + `depthWrite: false` + dynamic `SurfacesCutawayView` camera + `pointercancel`/`blur` drag release; `'ceiling'`/`'trim'` Layer-Peel pills + `+ Place` sync; 7-panel `render-surfaces-cutaway.ts`; legible `DOMAIN_COLORS.trim`; 15-domain / 60-CAD copy parity; split `pl-sealer-wax` vs `pl-sealer-poly-2k`.
+
+## 🟠 Round 5 `/audit-fix` Findings (Approved Backlog — v0.1.1 Hardening)
+
+### 🔴 Bugs (must fix)
+- [x] **BUG-S1**: Fix double-gamma darkening in `buildProceduralMaps` via `c.getRGB(tmp, SRGBColorSpace)` — `src/cad/materials.ts:108-111`
+- [x] **BUG-S2**: Dispose procedural `DataTexture` (`map`/`bumpMap`) on `Material` `'dispose'` event + in `SurfacesCutawayView` `disposeGroup` — `src/cad/materials.ts:432-451`, `src/ui/assembly-cutaway-view.tsx:29-44`
+- [x] **BUG-S3**: Stop interior default `colorHex: '#f1efe8'` from hijacking exterior siding palettes; preserve per-kind roughness/metalness in `sidingFor` — `src/nodes/wall-finish.ts:141,191`, `src/cad/materials.ts:492-530`, `src/agent-operations.ts:155`, `src/agent-tools.ts:175`
+- [x] **BUG-S4**: Emit local-space CAD geometry in `buildSurfacesAssemblyGeometry` (no double transform) and remove `position`/`rotation` from `geometryKey` in `assembly.ts`, `counter-slab.ts`, `roof-finish.ts` — `src/nodes/assembly.ts:157-158,213-222`, `src/nodes/counter-slab.ts:160-172`, `src/nodes/roof-finish.ts:141-142`
+- [x] **BUG-S5**: Wire all Inspector/MCP toggles (`includeIceShield`, `includeDripEdge`, `includeRidgeVent`, `sealed`, `hasSupportBrackets`, `includeVaporBarrier`, `includeWeepScreed`, pool `includeWaterproofing`/`tileMaterial`/`groutKind`) through `schedule.ts` -> `calculators.ts` -> `recipes.ts` — `src/surfaces/schedule.ts`, `src/surfaces/calculators.ts`, `src/surfaces/recipes.ts`
+- [x] **BUG-S6**: Make `start`/`end`/`heightM`/`colorHex` optional in `surfaces_apply_wall_finish` and `position`/`roofType`/`widthM`/`depthM`/`pitchDeg` optional in `surfaces_apply_roof_finish` (resolving `hostRoofId` from anatomy) — `src/agent-tools.ts`, `src/agent-operations.ts`
+- [x] **BUG-S7**: Fix transitive fixed-point rectangle merging in `resolveDisjointWallHoles` — `src/cad/surfaces-geometry.ts:87-108`
+- [x] **BUG-S8**: Guard `elevationY` and polygon coordinates with `safeNum` in `buildFloorSurfaceCad` — `src/cad/surfaces-geometry.ts:345-458`
+- [x] **BUG-S9**: Audit `jobDomain: 'tiling'` on `surfaces:wall-finish` and prevent false-positive `SRF-IRC-R302-6-GARAGE-CEILING` when a compliant separate garage `ceiling` node exists — `src/surfaces/audit.ts`
+- [x] **BUG-S10**: Preserve childless `parentId: null` roofs in `geometry.ts` (top level) and stop duplicating `levelId: null` walls/rooms/roofs across levels in `autopopulate.ts` — `src/surfaces/geometry.ts:521`, `src/surfaces/autopopulate.ts:140-142`
+
+### 🟠 Optimizations & Edge Cases (should fix)
+- [x] **OPT-S1**: Eliminate zero-area phantom BOM charges across all legacy calculators (`drywall`, `insulation`, `siding`, `stone-veneer`, `flooring`, `tiling`, `tiling-pool`) — `src/surfaces/calculators.ts`, `src/surfaces/recipes.ts`
+- [x] **OPT-S2**: Derive `openingAreaSqft`, `openingCount`, and `openingPerimeterLf` from `n.openings` for standalone `surfaces:wall-finish` nodes without `hostWallId` — `src/surfaces/schedule.ts:227-232`
+- [x] **OPT-S3**: Key `floorByRoomName` by `roomId` first (multi-story same-name rooms) and use `STONE_SLAB_SQFT_PER_RAW_SLAB` for custom counter recipes — `src/surfaces/schedule.ts:521,717,976-999`
+- [x] **OPT-S4**: Fix `surfaces_apply_floor_finish` defaults (`installMethod`, `substrateWood`, `includeCeilingDrywall`) and `surfaces_apply_wall_finish` ZIP WRB auto-pairing — `src/agent-operations.ts:158,210-228`
+- [x] **OPT-S5**: Reconcile `formatSurfacesBomCsv` `Material USD` column with `TOTAL` row when markup/tax > 0 — `src/surfaces/pricing.ts:195-201`
+- [x] **OPT-S6**: Rotate 2D floorplans for `counter-slab` & `roof-finish`; split `trim` chair rail around openings; apply world-meter UVs on slab/cutaway boxes; eliminate pool coping corner Z-fighting — `src/nodes/counter-slab.ts`, `src/nodes/roof-finish.ts`, `src/cad/surfaces-geometry.ts`
+- [x] **OPT-S7**: Catch `refuse()` errors in `SurfacesHostPanel` / `SurfacesScheduleView` click handlers and add amber warning badge parity in `SurfacesHostPanel` — `src/ui/surfaces-panel.tsx`, `src/ui/schedule-view.tsx`
+
+### 🟡 Consistency (nice to fix)
+- [x] **CON-S1**: Update stale `"10 surface domains"`/`"10-domain"` copy to 15; forward `override` on `jobDomain: 'ceiling'` `drywall-flat`; expose `tileMaterial`/`tileAreaKind` in `surfacesWallFinishParametrics` — `src/surfaces/pricing.ts`, `src/agent-tools.ts`, `src/surfaces/schedule.ts:649`, `src/nodes/parametrics.ts`
+- [x] **CON-S2**: Assign plumbing vent `pipeBoots` to the primary roof plane on multi-wing buildings in `planSurfacesAutoPopulate` instead of multiplying by wing count — `src/surfaces/autopopulate.ts:445`

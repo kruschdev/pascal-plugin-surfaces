@@ -946,7 +946,7 @@ const BUILTIN_RECIPE_LIST: readonly SurfaceJobRecipe[] = [
       { id: 'pool-coping', skuId: 'tl-pool-coping-travertine', role: 'trim', driver: 'perimeter-lf', applyWaste: true, formulaNote: '12"x24" bullnose travertine coping stones around pool perimeter' },
       { id: 'thinset', skuId: 'tl-thinset-50lb', role: 'adhesive', driver: 'perimeter-lf', factor: 1.5, applyWaste: true, formulaNote: 'Submerged polymer-modified thinset for waterline tile + coping bed' },
       { id: 'grout', skuId: 'tl-grout-epoxy', role: 'finish', driver: 'perimeter-lf', factor: 0.5, applyWaste: true, minQuantity: 1, formulaNote: 'Chemical-resistant 2-part epoxy grout for submerged waterline' },
-      { id: 'waterproofing', skuId: 'tl-waterproofing-gal', role: 'waterproofing', driver: 'perimeter-lf', factor: 2.0, minQuantity: 1, formulaNote: 'Perimeter bond-beam & tile band waterproofing membrane' },
+      { id: 'waterproofing', skuId: 'tl-waterproofing-gal', role: 'waterproofing', driver: 'perimeter-lf', factor: 2.0, minQuantity: 1, when: { wetArea: true }, formulaNote: 'Perimeter bond-beam & tile band waterproofing membrane' },
       { id: 'coping-sealer', skuId: 'sl-impregnating-sealer', role: 'sealer', driver: 'perimeter-lf', factor: 1.0, minQuantity: 1, formulaNote: 'Saltwater/chlorine-safe penetrating natural stone coping sealer' },
     ],
   },

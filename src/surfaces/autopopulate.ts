@@ -136,10 +136,19 @@ export function planSurfacesAutoPopulate(
   const atticInsul = defaultAtticInsulationForZone(climateZone)
   const zoneSpec = CLIMATE_ZONE_SPECS[climateZone]
 
+  const firstLevelId = targetLevels[0] ?? null
+  const topLevelId = targetLevels[targetLevels.length - 1] ?? null
+  const primaryRoofId =
+    anatomy.roofPlanes.length > 0
+      ? [...anatomy.roofPlanes].sort((a, b) => b.pitchedAreaSqft - a.pitchedAreaSqft)[0]?.id ?? null
+      : null
+
   for (const lvlId of targetLevels) {
-    const levelWalls = anatomy.walls.filter((w) => w.levelId === lvlId || w.levelId === null)
-    const levelRooms = anatomy.rooms.filter((r) => (r.levelId === lvlId || r.levelId === null) && !r.isOutdoor)
-    const levelRoofs = anatomy.roofPlanes.filter((rp) => rp.levelId === lvlId || rp.levelId === null)
+    const levelWalls = anatomy.walls.filter((w) => w.levelId === lvlId || (w.levelId === null && lvlId === firstLevelId))
+    const levelRooms = anatomy.rooms.filter(
+      (r) => (r.levelId === lvlId || (r.levelId === null && lvlId === firstLevelId)) && !r.isOutdoor,
+    )
+    const levelRoofs = anatomy.roofPlanes.filter((rp) => rp.levelId === lvlId || (rp.levelId === null && lvlId === topLevelId))
 
     // 1. Per-level `surfaces:assembly` orchestrator node
     const asmId = nextId('srfasm')
@@ -442,7 +451,7 @@ export function planSurfacesAutoPopulate(
           hasSoffitIntake: rp.roofType !== 'flat',
           includeSoffitFascia: rp.roofType !== 'flat',
           soffitFasciaKind: 'vinyl-vented-soffit',
-          pipeBoots: Math.max(1, anatomy.crossTrade.plumbingVentStackCount),
+          pipeBoots: rp.id === primaryRoofId ? Math.max(1, anatomy.crossTrade.plumbingVentStackCount) : 0,
         },
       })
       roofFinishes += 1

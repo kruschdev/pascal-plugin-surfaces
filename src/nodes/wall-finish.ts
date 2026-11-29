@@ -138,7 +138,7 @@ export const SurfacesWallFinishNode = BaseNode.extend({
   paintTier: z.enum(['builder', 'mid-tier', 'premium-pro']).default('mid-tier'),
   paintCoats: z.number().int().min(1).max(4).default(2),
   includePrimer: z.boolean().default(true),
-  colorHex: z.string().default('#f1efe8'),
+  colorHex: z.string().optional(),
   // Exterior Sheathing / WRB / Siding / Stone Veneer / Insulation
   includeSheathing: z.boolean().default(true),
   sheathingKind: SheathingKindEnum.default('osb-7/16'),
@@ -153,6 +153,7 @@ export const SurfacesWallFinishNode = BaseNode.extend({
   tileSize: z.string().optional(),
   tileAreaKind: z.string().optional(),
   groutKind: z.enum(['sanded', 'unsanded', 'epoxy']).optional(),
+  includeWaterproofing: z.boolean().optional(),
   panelingKind: WallPanelingKindEnum.optional(),
   plasterKind: PlasterKindEnum.optional(),
   trimPackage: TrimPackageKindEnum.optional(),
@@ -188,7 +189,12 @@ export function buildSurfacesWallFinishGeometry(
     jobDomain: node.jobDomain,
     drywallBoard: node.drywallBoard as DrywallBoardKind,
     paintFinish: node.paintFinish as PaintFinish,
-    colorHex: node.includePaint || node.side === 'exterior' ? node.colorHex : undefined,
+    colorHex:
+      node.jobDomain === 'siding' || node.jobDomain === 'trim'
+        ? node.colorHex
+        : node.includePaint || node.jobDomain === 'paint'
+          ? (node.colorHex ?? '#f1efe8')
+          : undefined,
     sheathingKind: node.sheathingKind as SheathingKind,
     sidingKind: node.sidingKind as SidingKind,
     stoneVeneerKind: node.stoneVeneerKind as StoneVeneerKind | undefined,

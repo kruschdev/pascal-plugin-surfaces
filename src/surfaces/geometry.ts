@@ -515,10 +515,15 @@ export function extractBuildingSurfaceAnatomy(
         hasChildSegment.add(n.parentId)
       }
     }
+    const topLevelId = levelIds[levelIds.length - 1] ?? null
     for (const n of Object.values(nodes)) {
       if (n.type !== 'roof' || n.visible === false) continue
       if (seenRoofIds.has(n.id) || hasChildSegment.has(n.id)) continue
-      if (lvlId !== null && !belongsToLevel(nodes, n, lvlId)) continue
+      const roofLvl = resolveNodeLevelId(nodes, n)
+      if (lvlId !== null && !belongsToLevel(nodes, n, lvlId)) {
+        // Preserve building-level/orphan childless roofs (parentId: null or building) on the top level
+        if (!(roofLvl === null && lvlId === topLevelId)) continue
+      }
       const w = typeof n.width === 'number' && Number.isFinite(n.width) && n.width > 0.2 ? n.width : 0
       const d = typeof n.depth === 'number' && Number.isFinite(n.depth) && n.depth > 0.2 ? n.depth : 0
       if (w <= 0 || d <= 0) continue

@@ -63,6 +63,7 @@ import {
   type SheathingKind,
   type SidingKind,
   type SoffitFasciaKind,
+  STONE_SLAB_SQFT_PER_RAW_SLAB,
   type StoneSlabKind,
   type StoneVeneerKind,
   type TileAreaKind,
@@ -224,12 +225,30 @@ export function buildSurfacesSchedule(
       typeof n.heightM === 'number' && n.heightM > 0
         ? round2(n.heightM * METERS_TO_FEET)
         : (hostWall?.heightFt ?? 9)
+    let openingCount = hostWall?.openingCount ?? 0
+    let openingPerimLf = hostWall?.openingPerimeterLf ?? 0
+    let nodeOpeningAreaSqft = 0
+    if (!hostWall && Array.isArray(n.openings) && n.openings.length > 0) {
+      for (const rawOp of n.openings as ReadonlyArray<Record<string, unknown>>) {
+        const u0 = typeof rawOp.startU === 'number' && Number.isFinite(rawOp.startU) ? rawOp.startU : 0
+        const u1 = typeof rawOp.endU === 'number' && Number.isFinite(rawOp.endU) ? rawOp.endU : 0
+        const y0 = typeof rawOp.sillYM === 'number' && Number.isFinite(rawOp.sillYM) ? rawOp.sillYM : 0
+        const y1 = typeof rawOp.headYM === 'number' && Number.isFinite(rawOp.headYM) ? rawOp.headYM : 0
+        const owFt = Math.abs(u1 - u0) * METERS_TO_FEET
+        const ohFt = Math.abs(y1 - y0) * METERS_TO_FEET
+        if (owFt <= 0.1 || ohFt <= 0.1) continue
+        openingCount += 1
+        nodeOpeningAreaSqft += owFt * ohFt
+        const isDoor = Math.min(y0, y1) <= 0.08
+        openingPerimLf += isDoor ? owFt + 2 * ohFt : 2 * (owFt + ohFt)
+      }
+      openingPerimLf = round2(openingPerimLf)
+      nodeOpeningAreaSqft = round2(nodeOpeningAreaSqft)
+    }
     const singleFaceNetSqft = hostWall
       ? hostWall.netAreaSqft
-      : round2(Math.max(1, lengthFt * heightFt))
+      : round2(Math.max(1, lengthFt * heightFt - nodeOpeningAreaSqft))
     const netSqft = round2(singleFaceNetSqft * faceCount)
-    const openingCount = hostWall?.openingCount ?? 0
-    const openingPerimLf = hostWall?.openingPerimeterLf ?? 0
     const nodeName = n.name ?? n.id
 
     // Direct custom recipe execution when `customRecipeId` is explicitly bound on the node
@@ -286,6 +305,7 @@ export function buildSurfacesSchedule(
             perimeterLf: lengthFt,
             cornerCount: round2((heightFt / 8) * 2),
             substrateWood: true,
+            includeWeepScreed: n.includeWeepScreed !== false,
             laborRateUsd,
             override,
             customRecipes,
@@ -396,6 +416,8 @@ export function buildSurfacesSchedule(
             areaKind: (n.tileAreaKind as TileAreaKind | undefined) ?? 'accent-wall',
             groutKind: (n.groutKind as GroutKind | undefined) ?? 'unsanded',
             substrateWood: false,
+            includeWaterproofing:
+              typeof n.includeWaterproofing === 'boolean' ? n.includeWaterproofing : undefined,
             perimeterLf: lengthFt * 2,
             edgeLf: heightFt * 2,
             laborRateUsd,
@@ -518,6 +540,7 @@ export function buildSurfacesSchedule(
   }
 
   // 2. Evaluate `surfaces:floor-finish` nodes (Flooring / Tiling + optional Ceiling Drywall/Paint)
+  const floorByRoomId = new Map<string, SceneNodeLike>()
   const floorByRoomName = new Map<string, SceneNodeLike>()
   let totalFloorSqft = 0
 
@@ -558,8 +581,13 @@ export function buildSurfacesSchedule(
       domain !== 'ceiling' &&
       (domain !== 'tiling' || !n.tileAreaKind || n.tileAreaKind === 'floor' || n.tileAreaKind === 'shower-floor')
 
-    if (typeof n.roomName === 'string' && isRoomFloor) {
-      floorByRoomName.set(n.roomName.toLowerCase(), n)
+    if (isRoomFloor) {
+      if (typeof n.roomId === 'string' && n.roomId) {
+        floorByRoomId.set(n.roomId, n)
+      }
+      if (typeof n.roomName === 'string') {
+        floorByRoomName.set(n.roomName.toLowerCase(), n)
+      }
       totalFloorSqft += areaSqft
     }
 
@@ -610,6 +638,7 @@ export function buildSurfacesSchedule(
           doorCount: 1,
           needsLeveling: Boolean(n.needsLeveling),
           substrateConcrete: Boolean(n.substrateConcrete),
+          includeVaporBarrier: n.includeVaporBarrier !== false,
           laborRateUsd,
           override,
           customRecipes,
@@ -646,6 +675,7 @@ export function buildSurfacesSchedule(
             corners: 0,
             perimeterLf: perimLf,
             laborRateUsd,
+            override: domain === 'ceiling' ? override : undefined,
             customRecipes,
           }),
         })
@@ -714,7 +744,10 @@ export function buildSurfacesSchedule(
           return {
             ...ev,
             grossSlabSqft: round2(netSqft * (1 + boundCounterRecipe.defaultWastePct / 100)),
-            rawSlabsNeeded: Math.max(1, Math.ceil((netSqft * (1 + boundCounterRecipe.defaultWastePct / 100)) / 45)),
+            rawSlabsNeeded: Math.max(
+              1,
+              Math.ceil((netSqft * (1 + boundCounterRecipe.defaultWastePct / 100)) / STONE_SLAB_SQFT_PER_RAW_SLAB),
+            ),
           }
         })()
       : calcStoneSlabJob({
@@ -727,6 +760,8 @@ export function buildSurfacesSchedule(
           cutoutCount,
           overhangIn,
           overhangEdgeLf: overhangIn >= 6 ? round2(lenM * METERS_TO_FEET) : 0,
+          hasSupportBrackets: n.hasSupportBrackets !== false,
+          sealed: n.sealed !== false,
           laborRateUsd,
           override,
           customRecipes,
@@ -851,6 +886,9 @@ export function buildSurfacesSchedule(
           valleyLf,
           wallFlashingLf,
           pipeBoots: pipeBootsCount,
+          includeIceShield: typeof n.includeIceShield === 'boolean' ? n.includeIceShield : undefined,
+          includeDripEdge: typeof n.includeDripEdge === 'boolean' ? n.includeDripEdge : undefined,
+          includeRidgeVent: typeof n.includeRidgeVent === 'boolean' ? n.includeRidgeVent : undefined,
           laborRateUsd,
           override,
           customRecipes,
@@ -976,7 +1014,7 @@ export function buildSurfacesSchedule(
   const roomSchedule: RoomFinishScheduleRow[] = anatomy.rooms
     .filter((r) => !r.isOutdoor)
     .map((r) => {
-      const flNode = floorByRoomName.get(r.name.toLowerCase())
+      const flNode = floorByRoomId.get(r.id) ?? floorByRoomName.get(r.name.toLowerCase())
       const floorSpec = flNode
         ? flNode.jobDomain === 'tiling'
           ? `${String(flNode.tileMaterial ?? 'porcelain')} tile (${String(flNode.tileSize ?? '12x24')})`
@@ -987,9 +1025,21 @@ export function buildSurfacesSchedule(
           ? String(flNode.ceilingSystem)
           : `${String(flNode.ceilingDrywallBoard ?? 'standard-1/2')} + ${String(flNode.ceilingPaintFinish ?? 'flat')} paint`
         : 'Standard'
-      const wallNode = all.find(
-        (n) => n.type === 'surfaces:wall-finish' && n.side !== 'exterior' && String(n.roomName ?? '').toLowerCase() === r.name.toLowerCase(),
-      )
+      const rNameLower = r.name.toLowerCase()
+      const wallNode =
+        all.find(
+          (n) =>
+            n.type === 'surfaces:wall-finish' &&
+            n.side !== 'exterior' &&
+            (!r.levelId || n.parentId === r.levelId) &&
+            String(n.roomName ?? '').toLowerCase() === rNameLower,
+        ) ??
+        all.find(
+          (n) =>
+            n.type === 'surfaces:wall-finish' &&
+            n.side !== 'exterior' &&
+            String(n.roomName ?? '').toLowerCase() === rNameLower,
+        )
       const drywallSpec = wallNode
         ? `${String(wallNode.drywallBoard ?? 'standard-1/2')} (L${String(wallNode.drywallFinishLevel ?? 4)})`
         : '1/2" standard (L4)'

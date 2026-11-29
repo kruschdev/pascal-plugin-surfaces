@@ -144,12 +144,13 @@ export function calcDrywallJob(input: DrywallJobInput): EvaluatedSurfaceJob & {
     },
   ]
 
+  const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const evaluated = evaluateSurfaceJob({
     recipe,
     metrics: {
-      netAreaSqft: input.netAreaSqft,
-      cornerCount: input.corners ?? 4,
-      perimeterLf: input.perimeterLf ?? Math.ceil(Math.sqrt(Math.max(1, input.netAreaSqft)) * 4),
+      netAreaSqft: safeArea,
+      cornerCount: input.corners ?? (safeArea > 0 ? 4 : 0),
+      perimeterLf: input.perimeterLf ?? (safeArea > 0 ? Math.ceil(Math.sqrt(safeArea) * 4) : 0),
     },
     ctx: {
       finishLevel,
@@ -307,12 +308,14 @@ export function calcInsulationJob(input: InsulationJobInput): EvaluatedSurfaceJo
   const mapped = insulationSkuFor(kind, studSpacing)
   const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
 
+  const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const patches: MaterialRulePatch[] = []
   if (mapped.recipeId === 'insulation:wall-cavity-batt') {
     patches.push({ ruleId: 'batts', skuId: mapped.skuId })
     if (kind.startsWith('rigid-foam')) patches.push({ ruleId: 'staples', disabled: true })
   } else if (mapped.recipeId === 'insulation:attic-blown-in') {
     patches.push({ ruleId: 'bags', skuId: mapped.skuId, coverageOverride: mapped.coverageOverride })
+    if (safeArea <= 0) patches.push({ ruleId: 'hatch-cover', disabled: true })
   } else if (mapped.recipeId === 'insulation:spray-foam-rim-envelope') {
     patches.push({ ruleId: 'foam-kits', skuId: mapped.skuId })
   }
@@ -320,7 +323,7 @@ export function calcInsulationJob(input: InsulationJobInput): EvaluatedSurfaceJo
   const evaluated = evaluateSurfaceJob({
     recipe,
     metrics: {
-      netAreaSqft: input.netAreaSqft,
+      netAreaSqft: safeArea,
       perimeterLf: input.perimeterLf ?? 0,
       openingCount: input.openingCount ?? 0,
       exteriorBoxCount: input.exteriorBoxCount ?? 0,
@@ -462,16 +465,17 @@ export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {
         : 'siding:fiber-cement-lap'
   const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
 
+  const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const patches: MaterialRulePatch[] = [{ ruleId: 'siding', skuId: SIDING_SKU_MAP[sidingKind] }]
 
   return evaluateSurfaceJob({
     recipe,
     metrics: {
-      netAreaSqft: input.netAreaSqft,
+      netAreaSqft: safeArea,
       perimeterLf: input.perimeterLf ?? 0,
       openingCount: input.openingCount ?? 0,
       openingPerimeterLf: input.openingPerimeterLf ?? (input.openingCount ?? 0) * 16,
-      cornerCount: input.cornerCount ?? 4,
+      cornerCount: input.cornerCount ?? (safeArea > 0 ? 4 : 0),
       wallFlashingLf: input.wallFlashingLf ?? 0,
     },
     ctx: { laborRateUsd: input.laborRateUsd },
@@ -490,6 +494,7 @@ export type StoneVeneerJobInput = SharedCalcOptions & {
   readonly perimeterLf?: number
   readonly cornerCount?: number
   readonly substrateWood?: boolean
+  readonly includeWeepScreed?: boolean
   readonly needsSealer?: boolean
   readonly wastePct?: number
 }
@@ -507,18 +512,23 @@ export function calcStoneVeneerJob(input: StoneVeneerJobInput): EvaluatedSurface
   const kind = input.veneerKind ?? 'manufactured-stone-veneer'
   const spec = VENEER_SPEC_MAP[kind]
   const recipe = input.customRecipes?.[spec.recipeId] ?? BUILTIN_SURFACE_RECIPES[spec.recipeId]!
+  const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
 
   const patches: MaterialRulePatch[] = [
     { ruleId: spec.recipeId === 'stone-veneer:brick-veneer' ? 'bricks' : 'stone-flats', skuId: spec.skuId, factor: spec.factor },
     { ruleId: 'mortar', factor: spec.mortarRate },
   ]
+  if (input.includeWeepScreed === false) {
+    patches.push({ ruleId: 'weep-screed', disabled: true })
+    patches.push({ ruleId: 'weep-vents', disabled: true })
+  }
 
   return evaluateSurfaceJob({
     recipe,
     metrics: {
-      netAreaSqft: input.netAreaSqft,
-      perimeterLf: input.perimeterLf ?? Math.ceil(input.netAreaSqft / 8),
-      cornerCount: input.cornerCount ?? 2,
+      netAreaSqft: safeArea,
+      perimeterLf: input.perimeterLf ?? (safeArea > 0 ? Math.ceil(safeArea / 8) : 0),
+      cornerCount: input.cornerCount ?? (safeArea > 0 ? 2 : 0),
     },
     ctx: {
       substrateWood: input.substrateWood ?? true,
@@ -544,6 +554,8 @@ export type StoneSlabJobInput = SharedCalcOptions & {
   readonly cutoutCount?: number
   readonly overhangIn?: number
   readonly overhangEdgeLf?: number
+  readonly hasSupportBrackets?: boolean
+  readonly sealed?: boolean
   readonly wastePct?: number
 }
 
@@ -580,26 +592,33 @@ export function calcStoneSlabJob(input: StoneSlabJobInput): EvaluatedSurfaceJob 
   const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
   const edgeProfile = input.edgeProfile ?? 'eased'
 
+  const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
+  const applySealer = input.sealed !== undefined ? input.sealed && spec.needsSealer : spec.needsSealer
   const patches: MaterialRulePatch[] = [
     { ruleId: 'slab-sqft', skuId: spec.skuId },
     { ruleId: 'edge-fab', unitMaterialUsdOverride: EDGE_PROFILE_PRICE_USD[edgeProfile] },
   ]
-  if (!spec.needsSealer) {
+  if (!applySealer) {
     patches.push({ ruleId: 'sealer', disabled: true })
+  }
+  if (input.hasSupportBrackets === false) {
+    patches.push({ ruleId: 'corbels', disabled: true })
   }
 
   const evaluated = evaluateSurfaceJob({
     recipe,
     metrics: {
-      netAreaSqft: input.netAreaSqft,
-      edgeLf: input.edgeLf ?? round2(input.netAreaSqft / 2.1),
+      netAreaSqft: safeArea,
+      edgeLf: input.edgeLf ?? (safeArea > 0 ? round2(safeArea / 2.1) : 0),
       cutoutCount: input.cutoutCount ?? 0,
-      overhangEdgeLf: input.overhangEdgeLf ?? (input.overhangIn && input.overhangIn >= 6 ? round2(input.edgeLf ?? 6) : 0),
+      overhangEdgeLf:
+        input.overhangEdgeLf ??
+        (safeArea > 0 && input.overhangIn && input.overhangIn >= 6 ? round2(input.edgeLf ?? 6) : 0),
     },
     ctx: {
       isTwoCmSlab: (input.thicknessCm ?? 3) === 2,
       overhangIn: input.overhangIn ?? 0,
-      needsSealer: spec.needsSealer,
+      needsSealer: applySealer,
       laborRateUsd: input.laborRateUsd,
     },
     override: mergeOverride(patches, input.override, input.wastePct),
@@ -629,6 +648,7 @@ export type FlooringJobInput = SharedCalcOptions & {
   readonly doorCount?: number
   readonly needsLeveling?: boolean
   readonly substrateConcrete?: boolean
+  readonly includeVaporBarrier?: boolean
   readonly wastePct?: number
 }
 
@@ -655,6 +675,7 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
   const patternMult = FLOORING_PATTERN_WASTE_MULT[pattern]
   const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
 
+  const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const patches: MaterialRulePatch[] = []
   if (mapped.recipeId === 'flooring:carpet-pad') {
     patches.push({ ruleId: 'carpet', skuId: mapped.skuId })
@@ -664,6 +685,9 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
       patches.push({ ruleId: 'baseboard', disabled: true })
       patches.push({ ruleId: 'transitions', disabled: true })
     }
+    if (input.includeVaporBarrier === false) {
+      patches.push({ ruleId: 'vapor-barrier', disabled: true })
+    }
   }
 
   const baseWaste = input.wastePct ?? recipe.defaultWastePct
@@ -672,9 +696,9 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
   const evaluated = evaluateSurfaceJob({
     recipe,
     metrics: {
-      netAreaSqft: input.netAreaSqft,
-      perimeterLf: input.perimeterLf ?? Math.max(0, Math.ceil(Math.sqrt(Math.max(1, input.netAreaSqft)) * 4) - 6),
-      doorCount: input.doorCount ?? 1,
+      netAreaSqft: safeArea,
+      perimeterLf: input.perimeterLf ?? (safeArea > 0 ? Math.max(0, Math.ceil(Math.sqrt(safeArea) * 4) - 6) : 0),
+      doorCount: input.doorCount ?? (safeArea > 0 ? 1 : 0),
     },
     ctx: {
       installMethod: method,
@@ -737,21 +761,35 @@ export function calcTilingJob(input: TilingJobInput): EvaluatedSurfaceJob {
   const pattern = input.pattern ?? 'brick-offset'
   const matSpec = TILE_MATERIAL_SKU[mat]
 
+  const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
+  const fallbackPerim = safeArea > 0 ? Math.ceil(Math.sqrt(safeArea) * 4) : 0
+  const safePerim =
+    input.perimeterLf !== undefined
+      ? (Number.isFinite(input.perimeterLf) ? Math.max(0, input.perimeterLf) : 0)
+      : fallbackPerim
+
   if (areaKind === 'pool-waterline') {
     const poolRecipe =
       input.customRecipes?.['tiling:pool-surfaces'] ?? BUILTIN_SURFACE_RECIPES['tiling:pool-surfaces']!
+    const poolPatches: MaterialRulePatch[] = []
+    if (input.tileMaterial && input.tileMaterial !== 'glass-mosaic') {
+      poolPatches.push({ ruleId: 'waterline-tile', skuId: matSpec.skuId })
+    }
+    if (input.groutKind) {
+      poolPatches.push({ ruleId: 'grout', skuId: GROUT_SKU_MAP[input.groutKind] })
+    }
     return evaluateSurfaceJob({
       recipe: poolRecipe,
       metrics: {
-        netAreaSqft: input.netAreaSqft,
-        perimeterLf: input.perimeterLf ?? Math.ceil(Math.sqrt(Math.max(1, input.netAreaSqft)) * 4),
+        netAreaSqft: safeArea,
+        perimeterLf: safePerim,
       },
       ctx: {
-        wetArea: true,
+        wetArea: input.includeWaterproofing ?? true,
         needsSealer: true,
         laborRateUsd: input.laborRateUsd,
       },
-      override: mergeOverride([], input.override, input.wastePct),
+      override: mergeOverride(poolPatches, input.override, input.wastePct),
       customSkus: input.customSkus,
     })
   }
@@ -771,9 +809,13 @@ export function calcTilingJob(input: TilingJobInput): EvaluatedSurfaceJob {
   return evaluateSurfaceJob({
     recipe,
     metrics: {
-      netAreaSqft: input.netAreaSqft,
-      perimeterLf: input.perimeterLf ?? Math.ceil(Math.sqrt(Math.max(1, input.netAreaSqft)) * 4),
-      edgeLf: input.edgeLf ?? (areaKind === 'backsplash' || areaKind === 'shower-surround' ? Math.ceil(Math.sqrt(Math.max(1, input.netAreaSqft)) * 2) : 0),
+      netAreaSqft: safeArea,
+      perimeterLf: safePerim,
+      edgeLf:
+        input.edgeLf ??
+        (safeArea > 0 && (areaKind === 'backsplash' || areaKind === 'shower-surround')
+          ? Math.ceil(Math.sqrt(safeArea) * 2)
+          : 0),
     },
     ctx: {
       wetArea: input.includeWaterproofing ?? WET_TILE_AREAS.has(areaKind),
@@ -806,6 +848,9 @@ export type RoofingJobInput = SharedCalcOptions & {
   readonly valleyLf?: number
   readonly wallFlashingLf?: number
   readonly pipeBoots?: number
+  readonly includeIceShield?: boolean
+  readonly includeDripEdge?: boolean
+  readonly includeRidgeVent?: boolean
   readonly wastePct?: number
 }
 
@@ -839,20 +884,39 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
       patches.push({ ruleId: 'underlayment', skuId: 'rf-underlay-felt15' })
     }
     patches.push({ ruleId: 'nails', factor: nailPattern === 'high-wind-6' ? 4.8 : 3.2 })
+    if (input.includeDripEdge === false) {
+      patches.push({ ruleId: 'drip-edge-eave', disabled: true })
+      patches.push({ ruleId: 'drip-edge-rake', disabled: true })
+    }
+    if (input.includeRidgeVent === false) {
+      patches.push({ ruleId: 'ridge-vent', disabled: true })
+    }
   } else if (mapped.recipeId === 'roofing:standing-seam-metal') {
     patches.push({ ruleId: 'panels', skuId: mapped.skuId })
+    if (input.includeDripEdge === false) {
+      patches.push({ ruleId: 'drip-edge', disabled: true })
+      patches.push({ ruleId: 'rake-edge', disabled: true })
+    }
   } else {
     patches.push({ ruleId: 'membrane', skuId: mapped.skuId })
+    if (input.includeDripEdge === false) {
+      patches.push({ ruleId: 'edge-metal', disabled: true })
+    }
   }
 
+  const safePitched = Number.isFinite(input.pitchedAreaSqft) ? Math.max(0, input.pitchedAreaSqft) : 0
   const wastePct = input.wastePct ?? recipe.defaultWastePct
-  const squares = round2((Math.max(0, input.pitchedAreaSqft) / 100) * (1 + wastePct / 100))
+  const squares = round2((safePitched / 100) * (1 + wastePct / 100))
+  const requiresIceShield =
+    input.includeIceShield !== undefined
+      ? input.includeIceShield
+      : zoneSpec.requiresIceShield || (input.valleyLf ?? 0) > 0
 
   const evaluated = evaluateSurfaceJob({
     recipe,
     metrics: {
-      netAreaSqft: input.pitchedAreaSqft,
-      pitchedRoofSqft: input.pitchedAreaSqft,
+      netAreaSqft: safePitched,
+      pitchedRoofSqft: safePitched,
       eaveLf: input.eaveLf ?? 0,
       rakeLf: input.rakeLf ?? 0,
       ridgeLf: input.ridgeLf ?? input.ridgeHipLf ?? 0,
@@ -863,7 +927,7 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
     },
     ctx: {
       climateZone: input.climateZone ?? '4A',
-      requiresIceShield: zoneSpec.requiresIceShield || (input.valleyLf ?? 0) > 0,
+      requiresIceShield,
       laborRateUsd: input.laborRateUsd,
     },
     override: mergeOverride(patches, input.override, input.wastePct),

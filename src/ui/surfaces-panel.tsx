@@ -127,40 +127,48 @@ export default function SurfacesHostPanel() {
       setStatusMsg('Create a building level first before populating surfaces.')
       return
     }
-    const outcome = surfacesAgentOperations.surfaces_autopopulate(
-      nodes,
-      {
-        levelId,
-        climateZone,
-        drywallFinishLevel,
-        paintTier,
-        exteriorSheathing,
-        exteriorSiding,
-        roofMaterial,
-        counterMaterial,
-        includeInsulation,
-        includeStoneVeneerAccent,
-        includeCountertops,
-        clearExisting: true,
-      },
-      { activeLevelId: levelId },
-    )
-    runAsSingleSceneHistoryStep(useScene, () => {
-      if (outcome.changes?.delete && outcome.changes.delete.length > 0) {
-        deleteNodes(outcome.changes.delete as never)
-      }
-      if (outcome.changes?.create && outcome.changes.create.length > 0) {
-        createNodes(outcome.changes.create as never)
-      }
-    })
-    resetHiddenDomains()
-    setStatusMsg(outcome.result.summary)
+    try {
+      const outcome = surfacesAgentOperations.surfaces_autopopulate(
+        nodes,
+        {
+          levelId,
+          climateZone,
+          drywallFinishLevel,
+          paintTier,
+          exteriorSheathing,
+          exteriorSiding,
+          roofMaterial,
+          counterMaterial,
+          includeInsulation,
+          includeStoneVeneerAccent,
+          includeCountertops,
+          clearExisting: true,
+        },
+        { activeLevelId: levelId },
+      )
+      runAsSingleSceneHistoryStep(useScene, () => {
+        if (outcome.changes?.delete && outcome.changes.delete.length > 0) {
+          deleteNodes(outcome.changes.delete as never)
+        }
+        if (outcome.changes?.create && outcome.changes.create.length > 0) {
+          createNodes(outcome.changes.create as never)
+        }
+      })
+      resetHiddenDomains()
+      setStatusMsg(outcome.result.summary)
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to populate surfaces on this level.')
+    }
   }
 
   const placeQuickJob = () => {
-    if (!levelId) return
+    if (!levelId) {
+      setStatusMsg('Create a building level first before placing a surface job.')
+      return
+    }
     let created: Array<{ node: AnyNode; parentId: string }> | undefined
     let label = ''
+    try {
     if (quickJob === 'granite-slab' || quickJob === 'marble-slab') {
       const res = surfacesAgentOperations.surfaces_place_counter_slab(
         nodes,
@@ -268,6 +276,9 @@ export default function SurfacesHostPanel() {
       })
       setStatusMsg(`Placed ${label}`)
     }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to place surface job.')
+    }
   }
 
   const toggleLayerPeel = (domain: SurfaceDomain) => {
@@ -311,11 +322,19 @@ export default function SurfacesHostPanel() {
             borderRadius: 999,
             fontSize: 11,
             fontWeight: 600,
-            background: audit.passed ? 'rgba(34,197,94,0.18)' : 'rgba(239,68,68,0.2)',
-            color: audit.passed ? '#4ade80' : '#f87171',
+            background: !audit.passed
+              ? 'rgba(239,68,68,0.2)'
+              : audit.warningCount > 0
+                ? 'rgba(245,158,11,0.2)'
+                : 'rgba(34,197,94,0.18)',
+            color: !audit.passed ? '#f87171' : audit.warningCount > 0 ? '#fbbf24' : '#4ade80',
           }}
         >
-          {audit.passed ? '0 Errors' : `${audit.errorCount} Err / ${audit.warningCount} Warn`}
+          {!audit.passed
+            ? `${audit.errorCount} Err / ${audit.warningCount} Warn`
+            : audit.warningCount > 0
+              ? `0 Err / ${audit.warningCount} Warn`
+              : '0 Errors'}
         </span>
       </div>
 
