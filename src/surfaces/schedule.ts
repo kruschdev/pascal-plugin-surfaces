@@ -279,6 +279,8 @@ export function buildSurfacesSchedule(
 
     if (side === 'exterior') {
       const domain = String(n.jobDomain ?? 'siding')
+      const effectiveWrb: WrbKind =
+        (n.wrbKind as WrbKind | undefined) ?? (domain === 'stone-veneer' ? 'grade-d-2layer' : 'tyvek-housewrap')
       const isCladdingDomain = domain === 'siding' || domain === 'stone-veneer'
       if (isCladdingDomain && n.includeSheathing !== false) {
         evaluatedJobs.push({
@@ -287,7 +289,7 @@ export function buildSurfacesSchedule(
           job: calcSheathingJob({
             netAreaSqft: singleFaceNetSqft,
             sheathingKind: (n.sheathingKind as SheathingKind | undefined) ?? 'osb-7/16',
-            wrbKind: (n.wrbKind as WrbKind | undefined) ?? 'tyvek-housewrap',
+            wrbKind: effectiveWrb,
             application: 'wall',
             perimeterLf: lengthFt,
             openingCount,
@@ -297,7 +299,6 @@ export function buildSurfacesSchedule(
         })
       }
       if (domain === 'stone-veneer') {
-        const effectiveWrb = (n.wrbKind as WrbKind | undefined) ?? 'grade-d-2layer'
         evaluatedJobs.push({
           nodeId: n.id,
           nodeName,
@@ -307,7 +308,7 @@ export function buildSurfacesSchedule(
             perimeterLf: lengthFt,
             cornerCount: round2((heightFt / 8) * 2),
             substrateWood: true,
-            includeGradeDWrb: n.includeSheathing === false || effectiveWrb === 'grade-d-2layer',
+            includeGradeDWrb: effectiveWrb === 'grade-d-2layer',
             includeWeepScreed: n.includeWeepScreed !== false,
             laborRateUsd,
             override,
@@ -377,7 +378,8 @@ export function buildSurfacesSchedule(
           job: calcSheathingJob({
             netAreaSqft: singleFaceNetSqft,
             sheathingKind: (n.sheathingKind as SheathingKind | undefined) ?? 'osb-7/16',
-            wrbKind: (n.wrbKind as WrbKind | undefined) ?? 'tyvek-housewrap',
+            wrbKind: effectiveWrb,
+            includeGradeDPaper: effectiveWrb === 'grade-d-2layer',
             application: 'wall',
             perimeterLf: lengthFt,
             openingCount,
@@ -397,6 +399,7 @@ export function buildSurfacesSchedule(
             openingCount,
             openingPerimeterLf: openingPerimLf,
             cornerCount: 1,
+            includeGradeDWrb: effectiveWrb === 'grade-d-2layer',
             laborRateUsd,
             override,
             customRecipes,
@@ -851,18 +854,28 @@ export function buildSurfacesSchedule(
     const roofTypeStr = String(n.roofType ?? hostRoof?.roofType ?? 'gable')
     const isFlatRoof = roofTypeStr === 'flat' || pitchDeg <= 0.1
     const isHipRoof = roofTypeStr === 'hip' || roofTypeStr === 'dutch' || roofTypeStr === 'mansard'
-    const fallbackEaveLf = isFlatRoof || isHipRoof ? round2(2 * (widthFt + depthFt)) : roofTypeStr === 'shed' ? round2(widthFt) : round2(2 * widthFt)
-    const fallbackRakeLf = isFlatRoof || isHipRoof ? 0 : round2(2 * depthFt * pitchMultiplierFromDeg(pitchDeg))
+    const isConicalRoof = roofTypeStr === 'conical'
     const shortSideFt = Math.min(widthFt, depthFt)
     const longSideFt = Math.max(widthFt, depthFt)
-    const fallbackRidgeLf = isFlatRoof || roofTypeStr === 'shed' || roofTypeStr === 'conical'
+    const conicalRadiusFt = longSideFt / 2
+    const fallbackEaveLf = isConicalRoof
+      ? round2(2 * Math.PI * conicalRadiusFt)
+      : isFlatRoof || isHipRoof
+        ? round2(2 * (widthFt + depthFt))
+        : roofTypeStr === 'shed'
+          ? round2(widthFt)
+          : round2(2 * widthFt)
+    const fallbackRakeLf = isFlatRoof || isHipRoof || isConicalRoof ? 0 : round2(2 * depthFt * pitchMultiplierFromDeg(pitchDeg))
+    const fallbackRidgeLf = isFlatRoof || roofTypeStr === 'shed' || isConicalRoof
       ? 0
       : isHipRoof
         ? round2(longSideFt - shortSideFt)
         : round2(widthFt)
-    const fallbackHipLf = isHipRoof
-      ? round2(4 * Math.hypot((shortSideFt / 2) * Math.SQRT2, (shortSideFt / 2) * (rise / 12)))
-      : 0
+    const fallbackHipLf = isConicalRoof
+      ? round2(2 * Math.hypot(conicalRadiusFt, conicalRadiusFt * (rise / 12)))
+      : isHipRoof
+        ? round2(4 * Math.hypot((shortSideFt / 2) * Math.SQRT2, (shortSideFt / 2) * (rise / 12)))
+        : 0
     const fallbackRidgeHipLf = round2(fallbackRidgeLf + fallbackHipLf)
 
     const eaveLf = hostRoof?.eaveLf ?? fallbackEaveLf
@@ -1079,7 +1092,9 @@ export function buildSurfacesSchedule(
                 String(n.roomName ?? '').toLowerCase() === rNameLower,
             )
       const drywallWall = roomWalls.find((n) => String(n.jobDomain ?? 'drywall') === 'drywall')
-      const specialtyWall = drywallWall ? undefined : roomWalls[0]
+      const specialtyWall = drywallWall
+        ? undefined
+        : (roomWalls.find((n) => String(n.jobDomain ?? 'drywall') !== 'paint') ?? roomWalls[0])
       const drywallSpec = drywallWall
         ? `${String(drywallWall.drywallBoard ?? 'standard-1/2')} (L${String(drywallWall.drywallFinishLevel ?? 4)})`
         : specialtyWall

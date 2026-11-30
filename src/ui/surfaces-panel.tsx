@@ -160,7 +160,7 @@ export default function SurfacesHostPanel() {
         nodes,
         {
           levelId,
-          climateZone,
+          climateZone: effectiveClimateZone,
           drywallFinishLevel,
           paintTier,
           exteriorSheathing,
@@ -372,7 +372,22 @@ export default function SurfacesHostPanel() {
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <span style={{ opacity: 0.75, fontSize: 11 }}>IECC Climate</span>
-          <select value={climateZone} onChange={(e) => setClimateZone(e.target.value as ClimateZone)} style={selectStyle}>
+          <select
+            value={effectiveClimateZone}
+            onChange={(e) => {
+              const nextZone = e.target.value as ClimateZone
+              setClimateZone(nextZone)
+              const asmUpdates = Object.values(record)
+                .filter((n) => n.type === 'surfaces:assembly')
+                .map((n) => ({ id: n.id, data: { climateZone: nextZone } }))
+              if (asmUpdates.length > 0) {
+                runAsSingleSceneHistoryStep(useScene, () => {
+                  useScene.getState().updateNodes(asmUpdates as never)
+                })
+              }
+            }}
+            style={selectStyle}
+          >
             {Object.keys(CLIMATE_ZONE_SPECS).map((z) => (
               <option key={z} value={z}>{z}</option>
             ))}

@@ -516,7 +516,7 @@ export function auditSceneSurfaces(
     if (n.type !== 'surfaces:counter-slab') continue
     const slabKind = String(n.slabKind ?? 'granite-polished')
     const overhangIn = typeof n.overhangIn === 'number' ? n.overhangIn : 1.5
-    const hasSupportBrackets = Boolean(n.hasSupportBrackets)
+    const hasSupportBrackets = n.hasSupportBrackets !== false
     const sealed = n.sealed !== false
     const app = String(n.application ?? 'kitchen-counter')
     const isMarble = slabKind.startsWith('marble-')

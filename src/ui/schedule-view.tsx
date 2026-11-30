@@ -156,6 +156,8 @@ export default function SurfacesScheduleView() {
         ridgeLf: Math.round(sandboxPerimLf * 0.25),
         ridgeHipLf: Math.round(sandboxPerimLf * 0.5),
         eaveBayCount: 16,
+        exteriorBoxCount: Math.max(2, Math.round(sandboxPerimLf / 12)),
+        overhangEdgeLf: Math.round(sandboxSqft / 6),
       },
       ctx: {
         finishLevel: 4,
@@ -355,8 +357,11 @@ export default function SurfacesScheduleView() {
               </select>
               <input type="number" value={newRecipeWaste} onChange={(e) => setNewRecipeWaste(Number(e.target.value) || 0)} title="Waste %" style={inputStyle} />
             </div>
-            {draftRules.map((rule, idx) => (
-              <div key={rule._rowKey} style={{ display: 'grid', gridTemplateColumns: '100px 1.6fr 1fr 70px 60px', gap: 6 }}>
+            {draftRules.map((rule, idx) => {
+              const parentCandidates = draftRules.filter((other, j) => j < idx && other.id.trim().length > 0)
+              return (
+              <div key={rule._rowKey} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '100px 1.6fr 1fr 70px 60px', gap: 6 }}>
                 <input
                   value={rule.id}
                   onChange={(e) => setDraftRules((rs) => rs.map((r, i) => (i === idx ? { ...r, id: e.target.value } : r)))}
@@ -373,7 +378,23 @@ export default function SurfacesScheduleView() {
                 </select>
                 <select
                   value={rule.driver}
-                  onChange={(e) => setDraftRules((rs) => rs.map((r, i) => (i === idx ? { ...r, driver: e.target.value as MaterialDriver } : r)))}
+                  onChange={(e) => {
+                    const nextDriver = e.target.value as MaterialDriver
+                    setDraftRules((rs) =>
+                      rs.map((r, i) =>
+                        i === idx
+                          ? {
+                              ...r,
+                              driver: nextDriver,
+                              parentRuleId:
+                                nextDriver === 'parent-rule-qty'
+                                  ? (r.parentRuleId ?? parentCandidates[0]?.id)
+                                  : undefined,
+                            }
+                          : r,
+                      ),
+                    )
+                  }}
                   style={inputStyle}
                 >
                   {DRIVERS.map((dr) => <option key={dr} value={dr}>{dr}</option>)}
@@ -393,7 +414,28 @@ export default function SurfacesScheduleView() {
                   Del
                 </button>
               </div>
-            ))}
+              {rule.driver === 'parent-rule-qty' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 106 }}>
+                  <span style={{ opacity: 0.75, fontSize: 11 }}>Parent Rule:</span>
+                  <select
+                    value={rule.parentRuleId ?? ''}
+                    onChange={(e) =>
+                      setDraftRules((rs) =>
+                        rs.map((r, i) => (i === idx ? { ...r, parentRuleId: e.target.value || undefined } : r)),
+                      )
+                    }
+                    style={{ ...inputStyle, flex: 1 }}
+                  >
+                    <option value="">-- select parent rule --</option>
+                    {parentCandidates.map((cand) => (
+                      <option key={cand._rowKey} value={cand.id}>{cand.id}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              </div>
+              )
+            })}
             <div style={{ display: 'flex', gap: 6 }}>
               <button
                 type="button"

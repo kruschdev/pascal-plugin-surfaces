@@ -111,3 +111,15 @@
 - [x] **CON-R6-02**: Fix nonexistent SKU IDs in `src/__tests__/audit-fix-round3.test.ts:93,105`
 - [x] **CON-R6-03**: Accurate countertop display labels in `autopopulate.ts:398` and complete `DRIVERS` list in `schedule-view.tsx:43-63`
 - [x] **CON-R6-04**: Sync stale counts/comments in `README.md`, `docs/ARCHITECTURE.md`, `scripts/export-cad-catalog.ts`, and `src/surfaces/tables.ts`
+
+### 🟢 Round 6 Phase 4 Clean-Pass Re-Audit Fixes (10/10 Resolved)
+- [x] **R6-P4-01**: Unified exterior `effectiveWrb` resolution in `schedule.ts` + `includeGradeDPaper`/`includeGradeDWrb` in `calculators.ts` (zero WRB double-count on default `stone-veneer`, respects `wrbKind: 'none'`, bills Grade D once on `siding`/`sheathing` with `grade-d-2layer`)
+- [x] **R6-P4-02**: Resolved `substrateConcrete` before `defaultSubstrateWood` in `surfaces_apply_floor_finish` (`agent-operations.ts`) so concrete floors no longer default `substrateWood: true`
+- [x] **R6-P4-03**: Wired `vaporBarrier: 'poly-6mil'` for `spray-foam-open-cell` in `calcInsulationJob` (`calculators.ts`)
+- [x] **R6-P4-04**: Wired `underlaymentKind: 'high-temp-ice-water'` on shingle roofs and `'synthetic'`/`'felt-*'` on standing-seam metal roofs in `calcRoofingJob` (`calculators.ts`)
+- [x] **R6-P4-05**: Added `parentRuleId` selector for `'parent-rule-qty'` rules and `exteriorBoxCount`/`overhangEdgeLf` sandbox metrics in `SurfacesScheduleView` (`src/ui/schedule-view.tsx`)
+- [x] **R6-P4-06**: Disabled 6-mil poly `vapor-barrier` on concrete-bonded floors (`epoxy-garage-floor`, `polished-concrete`, `natural-stone-floor` / `thinset` / `coat`) in `calcFlooringJob`
+- [x] **R6-P4-07**: Aligned default `includeRidgeVent` to exclude ridge-less `flat`/`shed`/`conical` roofs (`autopopulate.ts`, `agent-operations.ts`) and added standalone `conical` roof fallback math (`schedule.ts`)
+- [x] **R6-P4-08**: Guarded sequential per-level `planSurfacesAutoPopulate` against duplicating surviving `surfaces:assembly` nodes (`autopopulate.ts`)
+- [x] **R6-P4-09**: Synced `SurfacesHostPanel` IECC Climate `<select>` with `effectiveClimateZone` and live `surfaces:assembly` updates (`src/ui/surfaces-panel.tsx`)
+- [x] **R6-P4-10**: Preferred specialty wall finishes over repaint-only walls in `roomSchedule` (`schedule.ts`) and aligned `hasSupportBrackets !== false` default in `audit.ts`

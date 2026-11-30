@@ -331,7 +331,9 @@ export function calcInsulationJob(input: InsulationJobInput): EvaluatedSurfaceJo
     },
     ctx: {
       thicknessIn: input.thicknessIn ?? (kind === 'spray-foam-open-cell' ? 3.5 : 2),
-      hasCrawlspace: Boolean(input.hasCrawlspace),
+      hasCrawlspace:
+        Boolean(input.hasCrawlspace) ||
+        (input.vaporBarrier === 'poly-6mil' && kind === 'spray-foam-open-cell'),
       needsVaporBarrier: input.vaporBarrier === 'poly-6mil' && kind !== 'spray-foam-closed-cell',
       laborRateUsd: input.laborRateUsd,
     },
@@ -354,6 +356,7 @@ export type SheathingJobInput = SharedCalcOptions & {
   readonly sheathingKind?: SheathingKind
   readonly application?: 'wall' | 'roof' | 'subfloor'
   readonly wrbKind?: WrbKind
+  readonly includeGradeDPaper?: boolean
   readonly perimeterLf?: number
   readonly openingCount?: number
   readonly wastePct?: number
@@ -393,10 +396,16 @@ export function calcSheathingJob(input: SheathingJobInput): EvaluatedSurfaceJob 
     application === 'wall' &&
     (isZip || input.wrbKind === 'none' || input.wrbKind === 'zip-integrated-tape' || input.wrbKind === 'grade-d-2layer')
   ) {
-    patches.push({ ruleId: 'wrb', disabled: true })
-    patches.push({ ruleId: 'cap-nails', disabled: true })
-    if (!isZip && (input.wrbKind === 'none' || input.wrbKind === 'grade-d-2layer')) {
+    if (!isZip && input.wrbKind === 'grade-d-2layer' && input.includeGradeDPaper) {
+      patches.push({ ruleId: 'wrb', skuId: 'sv-grade-d-paper' })
+      patches.push({ ruleId: 'cap-nails', disabled: true })
       patches.push({ ruleId: 'seam-tape', disabled: true })
+    } else {
+      patches.push({ ruleId: 'wrb', disabled: true })
+      patches.push({ ruleId: 'cap-nails', disabled: true })
+      if (!isZip && (input.wrbKind === 'none' || input.wrbKind === 'grade-d-2layer')) {
+        patches.push({ ruleId: 'seam-tape', disabled: true })
+      }
     }
   }
 
@@ -431,6 +440,7 @@ export type SidingJobInput = SharedCalcOptions & {
   readonly openingPerimeterLf?: number
   readonly cornerCount?: number
   readonly wallFlashingLf?: number
+  readonly includeGradeDWrb?: boolean
   readonly wastePct?: number
 }
 
@@ -453,7 +463,7 @@ export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {
       veneerKind: 'clay-brick-veneer',
       perimeterLf: input.perimeterLf,
       cornerCount: input.cornerCount,
-      includeGradeDWrb: false,
+      includeGradeDWrb: Boolean(input.includeGradeDWrb),
       wastePct: input.wastePct,
       laborRateUsd: input.laborRateUsd,
       override: input.override,
@@ -472,6 +482,24 @@ export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {
 
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const patches: MaterialRulePatch[] = [{ ruleId: 'siding', skuId: SIDING_SKU_MAP[sidingKind] }]
+  const merged = mergeOverride(patches, input.override, input.wastePct)
+  const overrideWithWrb: RecipeOverride | undefined =
+    input.includeGradeDWrb && safeArea > 0
+      ? {
+          ...merged,
+          extraRules: [
+            ...(merged?.extraRules ?? []),
+            {
+              id: 'grade-d-wrb',
+              skuId: 'sv-grade-d-paper',
+              role: 'wrb',
+              driver: 'net-area-sqft',
+              applyWaste: true,
+              formulaNote: '2-layer Grade D building paper WRB (IRC R703.2 / R703.7)',
+            },
+          ],
+        }
+      : merged
 
   return evaluateSurfaceJob({
     recipe,
@@ -484,7 +512,7 @@ export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {
       wallFlashingLf: input.wallFlashingLf ?? 0,
     },
     ctx: { laborRateUsd: input.laborRateUsd },
-    override: mergeOverride(patches, input.override, input.wastePct),
+    override: overrideWithWrb,
     customSkus: input.customSkus,
   })
 }
@@ -697,7 +725,13 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
     } else if (input.includeBaseboard === false) {
       patches.push({ ruleId: 'baseboard', disabled: true })
     }
-    if (input.includeVaporBarrier === false) {
+    if (
+      input.includeVaporBarrier === false ||
+      kind === 'epoxy-garage-floor' ||
+      kind === 'polished-concrete' ||
+      method === 'thinset' ||
+      method === 'coat'
+    ) {
       patches.push({ ruleId: 'vapor-barrier', disabled: true })
     }
   }
@@ -894,6 +928,8 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
     patches.push({ ruleId: 'shingles', skuId: mapped.skuId })
     if (input.underlaymentKind === 'felt-15' || input.underlaymentKind === 'felt-30') {
       patches.push({ ruleId: 'underlayment', skuId: 'rf-underlay-felt15' })
+    } else if (input.underlaymentKind === 'high-temp-ice-water') {
+      patches.push({ ruleId: 'underlayment', skuId: 'rf-ice-shield' })
     }
     patches.push({ ruleId: 'nails', factor: nailPattern === 'high-wind-6' ? 4.8 : 3.2 })
     if (input.includeDripEdge === false) {
@@ -905,6 +941,11 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
     }
   } else if (mapped.recipeId === 'roofing:standing-seam-metal') {
     patches.push({ ruleId: 'panels', skuId: mapped.skuId })
+    if (input.underlaymentKind === 'synthetic') {
+      patches.push({ ruleId: 'underlayment', skuId: 'rf-underlay-synth' })
+    } else if (input.underlaymentKind === 'felt-15' || input.underlaymentKind === 'felt-30') {
+      patches.push({ ruleId: 'underlayment', skuId: 'rf-underlay-felt15' })
+    }
     if (input.includeDripEdge === false) {
       patches.push({ ruleId: 'drip-edge', disabled: true })
       patches.push({ ruleId: 'rake-edge', disabled: true })

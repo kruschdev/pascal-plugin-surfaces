@@ -241,8 +241,12 @@ export const surfacesAgentOperations = {
                 : 'nail-down'
     const isNonFloorTileArea =
       jobDomain === 'tiling' && tileAreaKind !== 'floor' && tileAreaKind !== 'shower-floor'
+    const resolvedSubstrateConcrete =
+      typeof input.substrateConcrete === 'boolean'
+        ? input.substrateConcrete
+        : roomKind === 'garage' && input.substrateWood !== true
     const defaultSubstrateWood =
-      jobDomain !== 'decking' && tileAreaKind !== 'pool-waterline' && roomKind !== 'garage'
+      !resolvedSubstrateConcrete && jobDomain !== 'decking' && tileAreaKind !== 'pool-waterline' && roomKind !== 'garage'
     const name = String(input.name ?? `${roomName} (${jobDomain})`)
 
     const node = {
@@ -264,7 +268,7 @@ export const surfacesAgentOperations = {
       flooringPattern: input.flooringPattern ?? 'straight',
       needsLeveling: Boolean(input.needsLeveling),
       substrateWood: typeof input.substrateWood === 'boolean' ? input.substrateWood : defaultSubstrateWood,
-      substrateConcrete: typeof input.substrateConcrete === 'boolean' ? input.substrateConcrete : roomKind === 'garage',
+      substrateConcrete: resolvedSubstrateConcrete,
       includeVaporBarrier: typeof input.includeVaporBarrier === 'boolean' ? input.includeVaporBarrier : true,
       tileMaterial: input.tileMaterial ?? 'porcelain',
       tileSize: input.tileSize ?? '12x24',
@@ -350,7 +354,10 @@ export const surfacesAgentOperations = {
       roofSheathingKind: input.roofSheathingKind ?? 'osb-5/8',
       includeIceShield: input.includeIceShield ?? true,
       includeDripEdge: typeof input.includeDripEdge === 'boolean' ? input.includeDripEdge : true,
-      includeRidgeVent: typeof input.includeRidgeVent === 'boolean' ? input.includeRidgeVent : resolvedRoofType !== 'flat',
+      includeRidgeVent:
+        typeof input.includeRidgeVent === 'boolean'
+          ? input.includeRidgeVent
+          : resolvedRoofType !== 'flat' && resolvedRoofType !== 'shed' && resolvedRoofType !== 'conical',
       hasSoffitIntake:
         typeof input.hasSoffitIntake === 'boolean'
           ? input.hasSoffitIntake

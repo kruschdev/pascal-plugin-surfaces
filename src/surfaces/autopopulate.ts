@@ -154,6 +154,11 @@ export function planSurfacesAutoPopulate(
       ? [...anatomy.roofPlanes].sort((a, b) => b.pitchedAreaSqft - a.pitchedAreaSqft)[0]?.id ?? null
       : null
 
+  const deleteSet = new Set(deleteIds)
+  const hasSurvivingAssembly = Object.values(nodes).some(
+    (n) => n.type === 'surfaces:assembly' && !deleteSet.has(n.id),
+  )
+
   for (const lvlId of targetLevels) {
     const levelWalls = anatomy.walls.filter((w) => w.levelId === lvlId || (w.levelId === null && lvlId === firstLevelId))
     const levelRooms = anatomy.rooms.filter(
@@ -161,8 +166,8 @@ export function planSurfacesAutoPopulate(
     )
     const levelRoofs = anatomy.roofPlanes.filter((rp) => rp.levelId === lvlId || (rp.levelId === null && lvlId === topLevelId))
 
-    // 1. Whole-building `surfaces:assembly` orchestrator node (placed once on primary target level to prevent stacked multi-story duplicates)
-    if (lvlId === targetLevels[0]) {
+    // 1. Whole-building `surfaces:assembly` orchestrator node (placed once on primary target level when no surviving assembly exists)
+    if (lvlId === targetLevels[0] && !hasSurvivingAssembly) {
       const asmId = nextId('srfasm')
       create.push({
         parentId: lvlId,
@@ -460,7 +465,7 @@ export function planSurfacesAutoPopulate(
           roofSheathingKind: 'osb-5/8',
           includeIceShield: zoneSpec.requiresIceShield || rp.valleyLf > 0,
           includeDripEdge: true,
-          includeRidgeVent: rp.roofType !== 'flat',
+          includeRidgeVent: rp.roofType !== 'flat' && rp.roofType !== 'shed' && rp.roofType !== 'conical',
           hasSoffitIntake: rp.roofType !== 'flat',
           includeSoffitFascia: rp.roofType !== 'flat',
           soffitFasciaKind: 'vinyl-vented-soffit',
