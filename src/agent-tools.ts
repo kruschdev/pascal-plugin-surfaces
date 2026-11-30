@@ -116,7 +116,7 @@ const MaterialRuleInput = z.object({
 export const surfacesAgentTools: PluginAgentTools = {
   pluginId: 'krusch:surfaces',
   apiVersion: 1,
-  version: '0.1.0',
+  version: '0.1.1',
   instructions:
     'Architectural Surfaces & Insulation plugin covering all 15 finish/envelope domains (Drywall GA-214 L0-L5, Paint & Sheens, IECC Insulation & Air Sealing, Sheathing & WRB, Exterior Siding, Stone Veneer, Granite/Marble/Quartz Stone Slabs, Flooring, Tiling & Waterproofing, Roofing, Wall Paneling & Wallcoverings, Specialty Plasters & Microcement, Architectural Ceilings, Exterior Decking/Patio & Vented Soffit/Fascia, and Interior Trim & Molding). Every job resolves materials deterministically via the Declarative Job-Driven Material Recipe Engine.',
   skills: [
