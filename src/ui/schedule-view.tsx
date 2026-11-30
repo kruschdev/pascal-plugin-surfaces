@@ -155,6 +155,9 @@ export default function SurfacesScheduleView() {
         rakeLf: Math.round(sandboxPerimLf * 0.5),
         ridgeLf: Math.round(sandboxPerimLf * 0.25),
         ridgeHipLf: Math.round(sandboxPerimLf * 0.5),
+        valleyLf: Math.round(sandboxPerimLf * 0.15),
+        wallFlashingLf: Math.round(sandboxPerimLf * 0.1),
+        roofPenetrationCount: 2,
         eaveBayCount: 16,
         exteriorBoxCount: Math.max(2, Math.round(sandboxPerimLf / 12)),
         overhangEdgeLf: Math.round(sandboxSqft / 6),
@@ -177,11 +180,29 @@ export default function SurfacesScheduleView() {
   const saveCustomRecipe = () => {
     const cleanId = newRecipeId.trim()
     if (!cleanId || draftRules.length === 0) return
-    const sanitizedRules: MaterialRule[] = draftRules.map(({ _rowKey: _ignored, ...r }, idx) => ({
-      ...r,
-      id: r.id.trim() || `mat_${idx + 1}`,
-      factor: typeof r.factor === 'number' && Number.isFinite(r.factor) && r.factor > 0 ? r.factor : 1,
-    }))
+    const usedIds = new Set<string>()
+    const resolvedIds: string[] = draftRules.map((r, idx) => {
+      const base = r.id.trim() || `mat_${idx + 1}`
+      let candidate = base
+      let suffix = 2
+      while (usedIds.has(candidate)) {
+        candidate = `${base}_${suffix}`
+        suffix += 1
+      }
+      usedIds.add(candidate)
+      return candidate
+    })
+    const sanitizedRules: MaterialRule[] = draftRules.map(({ _rowKey: _ignored, ...r }, idx) => {
+      const priorIds = new Set(resolvedIds.slice(0, idx))
+      const rawParent = r.driver === 'parent-rule-qty' ? r.parentRuleId?.trim() : undefined
+      const validParent = rawParent && priorIds.has(rawParent) ? rawParent : undefined
+      return {
+        ...r,
+        id: resolvedIds[idx]!,
+        parentRuleId: validParent,
+        factor: typeof r.factor === 'number' && Number.isFinite(r.factor) && r.factor > 0 ? r.factor : 1,
+      }
+    })
     try {
       const outcome = surfacesAgentOperations.surfaces_define_recipe(
         nodes,
@@ -364,7 +385,19 @@ export default function SurfacesScheduleView() {
               <div style={{ display: 'grid', gridTemplateColumns: '100px 1.6fr 1fr 70px 60px', gap: 6 }}>
                 <input
                   value={rule.id}
-                  onChange={(e) => setDraftRules((rs) => rs.map((r, i) => (i === idx ? { ...r, id: e.target.value } : r)))}
+                  onChange={(e) => {
+                    const prevId = rule.id
+                    const nextId = e.target.value
+                    setDraftRules((rs) =>
+                      rs.map((r, i) => {
+                        if (i === idx) return { ...r, id: nextId }
+                        if (i > idx && r.driver === 'parent-rule-qty' && r.parentRuleId === prevId) {
+                          return { ...r, parentRuleId: nextId || undefined }
+                        }
+                        return r
+                      }),
+                    )
+                  }}
                   style={inputStyle}
                 />
                 <select
@@ -402,13 +435,28 @@ export default function SurfacesScheduleView() {
                 <input
                   type="number"
                   step="0.1"
+                  min="0"
                   value={rule.factor ?? 1}
-                  onChange={(e) => setDraftRules((rs) => rs.map((r, i) => (i === idx ? { ...r, factor: Number(e.target.value) || 1 } : r)))}
+                  onChange={(e) => {
+                    const n = e.target.valueAsNumber
+                    setDraftRules((rs) => rs.map((r, i) => (i === idx ? { ...r, factor: Number.isFinite(n) ? n : 0 } : r)))
+                  }}
                   style={inputStyle}
                 />
                 <button
                   type="button"
-                  onClick={() => setDraftRules((rs) => rs.filter((_, i) => i !== idx))}
+                  onClick={() => {
+                    const deletedId = rule.id
+                    setDraftRules((rs) =>
+                      rs
+                        .filter((_, i) => i !== idx)
+                        .map((r) =>
+                          r.driver === 'parent-rule-qty' && r.parentRuleId === deletedId
+                            ? { ...r, parentRuleId: undefined }
+                            : r,
+                        ),
+                    )
+                  }}
                   style={{ ...inputStyle, cursor: 'pointer', color: '#f87171' }}
                 >
                   Del
@@ -444,7 +492,7 @@ export default function SurfacesScheduleView() {
                   setNextRowSeq((n) => n + 1)
                   setDraftRules((rs) => [
                     ...rs,
-                    { _rowKey: `row_${seq}`, id: `mat_${rs.length + 1}`, skuId: allSkus[0]?.id ?? 'pt-primer-pva', role: 'consumable' as MaterialRole, driver: 'net-area-sqft', factor: 1, applyWaste: false },
+                    { _rowKey: `row_${seq}`, id: `mat_${seq}`, skuId: allSkus[0]?.id ?? 'pt-primer-pva', role: 'consumable' as MaterialRole, driver: 'net-area-sqft', factor: 1, applyWaste: false },
                   ])
                 }}
                 style={{ ...inputStyle, cursor: 'pointer' }}

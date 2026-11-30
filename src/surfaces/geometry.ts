@@ -161,7 +161,7 @@ function pointInPoly2D(px: number, pz: number, poly: readonly Vec2[]): boolean {
     const zi = poly[i]![1]
     const xj = poly[j]![0]
     const zj = poly[j]![1]
-    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi
+    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi) + xi
     if (intersect) inside = !inside
   }
   return inside
@@ -170,7 +170,10 @@ function pointInPoly2D(px: number, pz: number, poly: readonly Vec2[]): boolean {
 function analyzeRoofSegment(seg: CanonicalRoofSegment): SurfaceRoofPlaneAnalysis {
   const widthFt = seg.effWidth * METERS_TO_FEET
   const depthFt = seg.effDepth * METERS_TO_FEET
-  const flatAreaSqft = round2(Math.max(1, widthFt * depthFt))
+  const flatAreaSqft =
+    seg.roofType === 'conical'
+      ? round2(Math.max(1, Math.PI * (widthFt / 2) * (depthFt / 2)))
+      : round2(Math.max(1, widthFt * depthFt))
   const pitchMult = seg.roofType === 'flat' || seg.pitchDeg <= 0.1 ? 1.0 : pitchMultiplierFromDeg(seg.pitchDeg)
   const riseOver12 = seg.roofType === 'flat' ? 0 : riseOver12FromDeg(seg.pitchDeg)
   const pitchedAreaSqft = round2(flatAreaSqft * pitchMult)
@@ -286,11 +289,11 @@ function detectCrossTradeContext(nodes: Readonly<Record<string, SceneNodeLike>>)
 
 function countWallCorners(walls: readonly SurfaceWallAnalysis[]): number {
   const endpoints = new Map<string, number>()
-  const key = (x: number, z: number) => `${Math.round(x * 10)}:${Math.round(z * 10)}`
+  const key = (lvl: string | null, x: number, z: number) => `${lvl ?? ''}:${Math.round(x * 10)}:${Math.round(z * 10)}`
   for (const w of walls) {
     if (!w.isExterior) continue
-    const k1 = key(w.start[0], w.start[1])
-    const k2 = key(w.end[0], w.end[1])
+    const k1 = key(w.levelId, w.start[0], w.start[1])
+    const k2 = key(w.levelId, w.end[0], w.end[1])
     endpoints.set(k1, (endpoints.get(k1) ?? 0) + 1)
     endpoints.set(k2, (endpoints.get(k2) ?? 0) + 1)
   }
@@ -530,12 +533,17 @@ export function extractBuildingSurfaceAnatomy(
       const d = typeof n.depth === 'number' && Number.isFinite(n.depth) && n.depth > 0.2 ? n.depth : 0
       if (w <= 0 || d <= 0) continue
       const pos = Array.isArray(n.position) ? n.position : [0, levelHeightM, 0]
-      const pitchDeg = typeof n.pitch === 'number' && Number.isFinite(n.pitch) ? Math.max(0, Math.min(65, n.pitch)) : 26.57
-      const pitchRad = (pitchDeg * Math.PI) / 180
       const rawType = typeof n.roofType === 'string' ? n.roofType.toLowerCase() : 'gable'
       const roofType = (
         ['flat', 'shed', 'gable', 'hip', 'dutch', 'mansard', 'conical'].includes(rawType) ? rawType : 'gable'
       ) as CanonicalRoofSegment['roofType']
+      const pitchDeg =
+        roofType === 'flat'
+          ? 0
+          : typeof n.pitch === 'number' && Number.isFinite(n.pitch)
+            ? Math.max(0, Math.min(65, n.pitch))
+            : 26.57
+      const pitchRad = (pitchDeg * Math.PI) / 180
       const yaw = typeof n.rotation === 'number' && Number.isFinite(n.rotation) ? n.rotation : 0
       seenRoofIds.add(n.id)
       roofPlanes.push(
@@ -560,7 +568,7 @@ export function extractBuildingSurfaceAnatomy(
           effYaw: yaw,
           effCos: Math.cos(yaw),
           effSin: Math.sin(yaw),
-          peakY: (typeof pos[1] === 'number' ? pos[1] : levelHeightM) + (d / 2) * Math.tan(pitchRad),
+          peakY: (typeof pos[1] === 'number' ? pos[1] : levelHeightM) + (roofType === 'shed' ? d : d / 2) * Math.tan(pitchRad),
           overhangM: 0.35,
         }),
       )

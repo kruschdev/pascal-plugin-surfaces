@@ -103,15 +103,17 @@ export function buildSurfacesBom(
     }
   >()
 
+  const recomputeLabor = Boolean(options.schedule && options.laborRateUsd !== undefined)
   for (const entry of schedule.evaluatedJobs) {
     for (const line of entry.job.lines) {
       const key = `${line.skuId}::${line.unitMaterialUsd}`
+      const lineLaborUsd = recomputeLabor ? round2(line.laborHours * laborRateUsd) : line.laborUsd
       const cur = agg.get(key)
       if (cur) {
         cur.quantity = round2(cur.quantity + line.quantity)
         cur.materialUsd = round2(cur.materialUsd + line.materialUsd)
         cur.laborHours = round2(cur.laborHours + line.laborHours)
-        cur.laborUsd = round2(cur.laborUsd + line.laborUsd)
+        cur.laborUsd = recomputeLabor ? round2(cur.laborHours * laborRateUsd) : round2(cur.laborUsd + lineLaborUsd)
       } else {
         agg.set(key, {
           skuId: line.skuId,
@@ -123,7 +125,7 @@ export function buildSurfacesBom(
           unitMaterialUsd: line.unitMaterialUsd,
           materialUsd: line.materialUsd,
           laborHours: line.laborHours,
-          laborUsd: line.laborUsd,
+          laborUsd: lineLaborUsd,
         })
       }
     }

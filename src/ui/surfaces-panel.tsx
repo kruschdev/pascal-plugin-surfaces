@@ -66,6 +66,9 @@ type QuickJobKind =
 
 const PEEL_DOMAINS: readonly SurfaceDomain[] = [
   'drywall',
+  'paint',
+  'insulation',
+  'sheathing',
   'siding',
   'stone-veneer',
   'stone-slab',
@@ -117,10 +120,10 @@ export default function SurfacesHostPanel() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const record = nodes as unknown as Readonly<Record<string, SceneNodeLike>>
   const levelId = activeLevelOf(nodes, selectedLevelId)
-  const sceneAssembly = useMemo(
-    () => Object.values(record).find((n) => n.type === 'surfaces:assembly' && n.visible !== false),
-    [record],
-  )
+  const sceneAssembly = useMemo(() => {
+    const allAsm = Object.values(record).filter((n) => n.type === 'surfaces:assembly' && n.visible !== false)
+    return (levelId ? allAsm.find((n) => n.parentId === levelId) : undefined) ?? allAsm[0]
+  }, [record, levelId])
   const effectiveClimateZone: ClimateZone =
     (sceneAssembly?.climateZone as ClimateZone | undefined) ?? climateZone
 
@@ -378,11 +381,11 @@ export default function SurfacesHostPanel() {
               const nextZone = e.target.value as ClimateZone
               setClimateZone(nextZone)
               const asmUpdates = Object.values(record)
-                .filter((n) => n.type === 'surfaces:assembly')
+                .filter((n) => n.type === 'surfaces:assembly' && n.visible !== false)
                 .map((n) => ({ id: n.id, data: { climateZone: nextZone } }))
               if (asmUpdates.length > 0) {
                 runAsSingleSceneHistoryStep(useScene, () => {
-                  useScene.getState().updateNodes(asmUpdates as never)
+                  updateNodes(asmUpdates as never)
                 })
               }
             }}

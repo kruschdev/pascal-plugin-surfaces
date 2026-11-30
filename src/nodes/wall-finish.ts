@@ -99,6 +99,46 @@ export const TrimPackageKindEnum = z.enum([
   'luxury-crown-wainscot',
 ])
 
+export const TileMaterialEnum = z.enum([
+  'porcelain',
+  'ceramic',
+  'marble-tile',
+  'granite-tile',
+  'travertine',
+  'slate',
+  'glass-mosaic',
+  'zellige',
+  'terrazzo',
+])
+
+export const TileSizeEnum = z.enum([
+  '12x12',
+  '12x24',
+  '18x18',
+  '24x24',
+  '6x24-plank',
+  '8x48-plank',
+  'subway-3x6',
+  'subway-4x12',
+  'hex-1',
+  'hex-2',
+  'penny',
+  'mosaic-1x1',
+  'mosaic-2x2',
+])
+
+export const TileAreaEnum = z.enum([
+  'floor',
+  'shower-surround',
+  'tub-surround',
+  'shower-floor',
+  'backsplash',
+  'niche',
+  'accent-wall',
+  'hearth',
+  'pool-waterline',
+])
+
 export const SurfacesWallFinishNode = BaseNode.extend({
   id: objectId('srfwl'),
   type: nodeType('surfaces:wall-finish'),
@@ -149,9 +189,9 @@ export const SurfacesWallFinishNode = BaseNode.extend({
   includeWeepScreed: z.boolean().default(true),
   gradeClearanceIn: z.number().min(0).max(24).default(6),
   // Wall Tile Accent, Paneling, Plaster & Trim
-  tileMaterial: z.string().optional(),
-  tileSize: z.string().optional(),
-  tileAreaKind: z.string().optional(),
+  tileMaterial: TileMaterialEnum.optional(),
+  tileSize: TileSizeEnum.optional(),
+  tileAreaKind: TileAreaEnum.optional(),
   groutKind: z.enum(['sanded', 'unsanded', 'epoxy']).optional(),
   includeWaterproofing: z.boolean().optional(),
   panelingKind: WallPanelingKindEnum.optional(),
@@ -199,6 +239,7 @@ export function buildSurfacesWallFinishGeometry(
     sheathingKind: node.sheathingKind as SheathingKind,
     sidingKind: node.sidingKind as SidingKind,
     stoneVeneerKind: node.stoneVeneerKind as StoneVeneerKind | undefined,
+    includeWeepScreed: node.includeWeepScreed,
     tileMaterial: node.tileMaterial as TileMaterialKind | undefined,
     panelingKind: node.panelingKind as WallPanelingKind | undefined,
     plasterKind: node.plasterKind as PlasterKind | undefined,
@@ -274,7 +315,6 @@ export const surfacesWallFinishRenderDefinition: NodeDefinition<typeof SurfacesW
   }),
   capabilities: {
     selectable: { hitVolume: 'bbox' },
-    movable: { axes: ['x', 'y', 'z'], gridSnap: true },
     duplicable: true,
     deletable: true,
     snappable: {},
@@ -297,6 +337,7 @@ export const surfacesWallFinishRenderDefinition: NodeDefinition<typeof SurfacesW
       n.sheathingKind,
       n.sidingKind,
       n.stoneVeneerKind,
+      n.includeWeepScreed,
       n.tileMaterial,
       n.panelingKind,
       n.plasterKind,

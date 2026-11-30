@@ -4,14 +4,14 @@
 [![Pascal Plugin API v1](https://img.shields.io/badge/Pascal_Plugin_API-v1-38bdf8.svg)](https://github.com/pascalorg/editor)
 [![Kernel](https://img.shields.io/badge/Kernel-%40kruschdev%2Fpascal--mep--kernel-a78bfa.svg)](https://github.com/kruschdev/pascal-mep-kernel)
 [![3D CAD Models](https://img.shields.io/badge/MIT_3D_CAD_Models-60_.glb-10b981.svg)](./docs/CAD-CATALOG.md)
-[![Tests](https://img.shields.io/badge/Tests-75%2F75_Passing-22c55e.svg)](./src/__tests__)
+[![Tests](https://img.shields.io/badge/Tests-80%2F80_Passing-22c55e.svg)](./src/__tests__)
 
 An open-source, MIT-licensed **Architectural Surfaces, Finishes, IECC Insulation, and Declarative Job-Material Recipe** plugin for [Pascal Editor](https://github.com/pascalorg/editor).
 
 I built `@kruschdev/pascal-plugin-surfaces` (`pluginId: 'krusch:surfaces'`) on top of [`@kruschdev/pascal-mep-kernel`](https://github.com/kruschdev/pascal-mep-kernel) by porting the deterministic estimating formulas, material catalogs, and building-code guardrails from Rough-In (`boardwise`, `brushwise`, `climacore`, `floorwise`, `frameup`, `ridgeline`, `stoneset`, `tileset`, and `roughin`). Every surface job automatically resolves exact material quantities, waste factors, fasteners, primers, sealers, flashing, labor hours, and IRC / GA-214 / IECC / TCNA / NWFA / NSI / SSPC / AWI / ASTM C635 code compliance directly from the live 3D scene with zero cloud dependencies and strict runtime boundary isolation across all 6 subpath exports.
 
 > [!NOTE]
-> **Verification Status:** Verified with `75 / 75` deterministic tests (`14,909` assertions across `12` suites), `5 / 5` entry boundary purity gates, `60 / 60` procedural binary `.glb` CAD models + `7` stepped multi-layer cutaway assemblies with `0` NaN vertices (plus `28` parametric SolidCraft B-rep relief swatches), `0` TypeScript errors, `0` hand-rolled boilerplate findings, live verification inside Pascal Editor on Aymeric House (`258` evaluated jobs, `0` errors), and a clean Phase 4 re-audit (`ZERO REMAINING BUGS`).
+> **Verification Status:** Verified with `80 / 80` deterministic tests (`14,408` assertions across `13` suites), `5 / 5` entry boundary purity gates, `60 / 60` procedural binary `.glb` CAD models + `7` stepped multi-layer cutaway assemblies with `0` NaN vertices (plus `28` parametric SolidCraft B-rep relief swatches), `0` TypeScript errors, `0` hand-rolled boilerplate findings, live verification inside Pascal Editor on Aymeric House (`258` evaluated jobs, `0` errors), and a clean Phase 4 re-audit (`ZERO REMAINING BUGS`).
 
 ## Walkthrough Video & Visual Showcase (Recorded Live in Pascal Editor)
 

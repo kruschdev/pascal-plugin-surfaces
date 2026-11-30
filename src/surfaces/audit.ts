@@ -293,6 +293,16 @@ export function auditSceneSurfaces(
             [n.id],
           )
         }
+        if (WET_TILE_AREAS.has(areaKind) && n.includeBackerBoard === false) {
+          push(
+            'SRF-TCNA-TILE-BACKER',
+            'error',
+            'TCNA B412 / IRC R702.4.2',
+            `Wet wall tile zone (${areaKind}) missing cement backer board`,
+            'Wet-area wall tile requires cement backer board or an approved waterproof tile-backer substrate.',
+            [n.id],
+          )
+        }
         if ((tileMat === 'marble-tile' || tileMat === 'granite-tile' || tileMat === 'glass-mosaic') && groutKind === 'sanded') {
           push(
             'SRF-TCNA-MARBLE-GROUT',
@@ -307,7 +317,7 @@ export function auditSceneSurfaces(
     }
 
     // Exterior sheathing, siding, and stone veneer checks
-    if (side === 'exterior') {
+    if (side === 'exterior' || side === 'both') {
       const includeSheathing = n.includeSheathing !== false
       const wrbKind = String(n.wrbKind ?? 'tyvek-housewrap')
       const clearanceIn = typeof n.gradeClearanceIn === 'number' ? n.gradeClearanceIn : 6
@@ -332,28 +342,38 @@ export function auditSceneSurfaces(
           [n.id],
         )
       }
-      if (domain === 'siding' && clearanceIn < 6) {
-        push(
-          'SRF-IRC-R703-1-SIDING-CLEARANCE',
-          'error',
-          'IRC R703.1',
-          `Exterior siding grade clearance (${clearanceIn}") below 6" minimum`,
-          'Maintain at least 6" clearance between wood/fiber-cement siding and finished grade.',
-          [n.id],
-        )
+      if (domain === 'siding') {
+        const minClearance = n.sidingKind === 'brick-veneer' ? 4 : 6
+        if (clearanceIn < minClearance) {
+          push(
+            'SRF-IRC-R703-1-SIDING-CLEARANCE',
+            'error',
+            minClearance === 4 ? 'IRC R703.8.2.1' : 'IRC R703.1',
+            `Exterior siding grade clearance (${clearanceIn}") below ${minClearance}" minimum`,
+            minClearance === 4
+              ? 'Maintain at least 4" clearance between anchored brick veneer and finished earth grade.'
+              : 'Maintain at least 6" clearance between wood/fiber-cement siding and finished grade.',
+            [n.id],
+          )
+        }
       }
       if (domain === 'stone-veneer') {
-        if (wrbKind !== 'grade-d-2layer') {
+        const vKind = String(n.stoneVeneerKind ?? 'manufactured-stone-veneer')
+        const isAdheredVeneer =
+          vKind === 'manufactured-stone-veneer' ||
+          vKind === 'natural-thin-stone-veneer' ||
+          vKind === 'thin-brick-veneer'
+        if (isAdheredVeneer && wrbKind !== 'grade-d-2layer') {
           push(
             'SRF-IRC-R703-8-2-GRADE-D',
             'error',
-            'IRC R703.8.2',
+            'IRC R703.7.3 / R703.8.2',
             'Adhered stone veneer requires 2-layer Grade D building paper WRB',
             'Wood-framed adhered stone veneer requires 2 layers of Grade D building paper + 2.5 lb self-furring metal lath.',
             [n.id],
           )
         }
-        if (n.includeWeepScreed === false) {
+        if (isAdheredVeneer && n.includeWeepScreed === false) {
           push(
             'SRF-IRC-R703-8-WEEP-SCREED',
             'error',
@@ -412,13 +432,17 @@ export function auditSceneSurfaces(
       const hasWaterproofing = Boolean(n.includeWaterproofing)
       const hasBacker = n.includeBackerBoard !== false
 
-      if (substrateWood && (areaKind === 'floor' || areaKind === 'shower-floor') && !hasBacker) {
+      if (
+        ((substrateWood && (areaKind === 'floor' || areaKind === 'shower-floor')) ||
+          (WET_TILE_AREAS.has(areaKind) && areaKind !== 'pool-waterline')) &&
+        !hasBacker
+      ) {
         push(
           'SRF-TCNA-TILE-BACKER',
           'error',
-          'TCNA F144 / ANSI A108',
-          'Floor tile over wood subfloor missing cement backer board or uncoupling membrane',
-          'Never set tile directly onto plywood/OSB subfloor — deflection cracks grout and debonds tile.',
+          'TCNA F144 / B412',
+          'Tile over wood subfloor or wet area missing cement backer board or uncoupling membrane',
+          'Install cement backer board or approved waterproof tile-backer substrate to prevent deflection cracks and moisture damage.',
           [n.id],
         )
       }

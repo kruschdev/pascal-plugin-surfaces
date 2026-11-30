@@ -124,6 +124,7 @@ export default function SurfacesCutawayView({
     let prevX = 0
 
     const onDown = (e: PointerEvent) => {
+      e.preventDefault()
       dragging = true
       prevX = e.clientX
     }
@@ -257,6 +258,8 @@ export default function SurfacesCutawayView({
             borderRadius: 8,
             overflow: 'hidden',
             cursor: 'grab',
+            touchAction: 'none',
+            userSelect: 'none',
             border: '1px solid rgba(255,255,255,0.14)',
           }}
         />

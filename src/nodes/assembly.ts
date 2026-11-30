@@ -215,8 +215,6 @@ export const surfacesAssemblyRenderDefinition: NodeDefinition<typeof SurfacesAss
       n.exteriorSiding,
       n.exteriorSheathing,
       n.wallInsulationKind,
-      n.roofMaterial,
-      n.visibleLayers,
     ]),
   ports: getSurfacesAssemblyPorts,
   floorplan: buildSurfacesAssemblyFloorplan,

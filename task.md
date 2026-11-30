@@ -123,3 +123,41 @@
 - [x] **R6-P4-08**: Guarded sequential per-level `planSurfacesAutoPopulate` against duplicating surviving `surfaces:assembly` nodes (`autopopulate.ts`)
 - [x] **R6-P4-09**: Synced `SurfacesHostPanel` IECC Climate `<select>` with `effectiveClimateZone` and live `surfaces:assembly` updates (`src/ui/surfaces-panel.tsx`)
 - [x] **R6-P4-10**: Preferred specialty wall finishes over repaint-only walls in `roomSchedule` (`schedule.ts`) and aligned `hasSupportBrackets !== false` default in `audit.ts`
+
+## 🔴 Round 7 `/audit-fix` Findings (Approved Backlog)
+
+### 🔴 Bugs (must fix)
+- [x] **BUG-R7-01**: Merge `basePatches` and `user.rulePatches` per `ruleId` in `mergeOverride` — `src/surfaces/calculators.ts:78-84`
+- [x] **BUG-R7-02**: Remove mismatched `coverageOverride: DRYWALL_SHEET_SQFT[sheetSize]` in `calcDrywallJob` so each resolved SKU uses its true `coveragePerUnit` — `src/surfaces/calculators.ts:138-140`
+- [x] **BUG-R7-03**: Preserve explicit `input.finish` when `isCeiling: true` in `calcPaintJob` and use `pt-ceiling-flat` only for flat latex ceilings — `src/surfaces/calculators.ts:193-231`
+- [x] **BUG-R7-04**: Fix `calcRoofingJob` Ice & Water Shield double-count on `high-temp-ice-water`, inject eave/valley ice-shield on metal roofs with synthetic/felt underlayment, and use `200 sqft/roll` for `felt-30` — `src/surfaces/calculators.ts:927-953`
+- [x] **BUG-R7-05**: Coerce incompatible `installMethod` in `calcFlooringJob` (`coat` for epoxy/polished concrete, `thinset` for natural stone floor) — `src/surfaces/calculators.ts:711-737`
+- [x] **BUG-R7-06**: Honor `surfaces:assembly.includeAirSealing: false` in `buildSurfacesSchedule` — `src/surfaces/schedule.ts:1007-1024`
+- [x] **BUG-R7-07**: Recompute hosted roof/wall takeoffs when user edits `pitchDeg`/`roofType` or `heightM` — `src/surfaces/schedule.ts:224-250, 840-886`
+- [x] **BUG-R7-08**: Handle exterior `jobDomain: 'tiling'` walls with `calcTilingJob` and prevent double-counted `extraRules`/`tape` collision on ceiling `drywall-flat` `override` — `src/surfaces/schedule.ts:280-408, 706-724`
+- [x] **BUG-R7-09**: Audit exterior checks for `side === 'both'` walls (`audit.ts:310`) and treat exterior-domain `side === 'both'` walls consistently in `agent-operations.ts`
+- [x] **BUG-R7-10**: Recompute `laborUsd` from `laborHours * laborRateUsd` in `buildSurfacesBom` when both `options.schedule` and `options.laborRateUsd` are provided — `src/surfaces/pricing.ts:70-128`
+- [x] **BUG-R7-11**: Use `belongsToLevel` in level-scoped `clearExisting` so building-root nodes are preserved and nested descendants are cleaned — `src/surfaces/autopopulate.ts:120-124`
+- [x] **BUG-R7-12**: Remove `movable` capability from `wall-finish`/`floor-finish` (no `position` field) and validate `wall-finish` `tile*` fields with Zod enums — `src/nodes/wall-finish.ts`, `src/nodes/floor-finish.ts`
+- [x] **BUG-R7-13**: Eliminate coplanar WebGL Z-fighting on `mitered-waterfall` slab apron and `trim` casing intersections; clamp `safeNum` fallback to `[min, max]` — `src/cad/surfaces-geometry.ts`
+- [x] **BUG-R7-14**: Add `default:` fallbacks to `stoneSlabFor`/`flooringFor` and fix fractional UV tiling seams in `buildProceduralMaps` via integer periods + `texture.repeat` — `src/cad/materials.ts`
+- [x] **BUG-R7-15**: Fix Custom Recipe Builder duplicate IDs (`mat_${seq}`), cascade `parentRuleId` on rename/delete, allow typing fractional `factor`, and populate `valleyLf`/`wallFlashingLf`/`roofPenetrationCount` in Live Recipe Sandbox — `src/ui/schedule-view.tsx`
+- [x] **BUG-R7-16**: Refuse immediately in `resolveLevelId` (requiring `type === 'level'`) and on nonexistent `hostWallId`/`hostRoofId` — `src/agent-operations.ts`
+
+### 🟠 Optimizations / Edge Cases (should fix)
+- [x] **OPT-R7-01**: Key `countWallCorners` by `levelId`; use circular area for conical `flatAreaSqft`; fix standalone `shed` `peakY` & `flat` `pitchDeg: 0`; remove `+ 1e-12` in `pointInPoly2D` — `src/surfaces/geometry.ts`
+- [x] **OPT-R7-02**: Honor `override.wastePct` in `calcRoofingJob.squares` & `calcFlooringJob.effectiveWastePct` (skip carpet `patternMult`); skip duplicate `primer` on `primer-*` types & use `300 sqft/gal` for `limewash-mineral` — `src/surfaces/calculators.ts`
+- [x] **OPT-R7-03**: Register `customRecipeId` floors in `totalFloorSqft`/`roomSchedule`; honor `wrbKind` & height/faceCount on interior `stone-veneer`; add `Number.isFinite` guards & scale custom wall recipe metrics by `faceCount` — `src/surfaces/schedule.ts`
+- [x] **OPT-R7-04**: Gate adhered-veneer Grade D & weep-screed checks on adhered veneer kinds only; allow 4" clearance for `sidingKind: 'brick-veneer'`; check wet wall tile backer board — `src/surfaces/audit.ts`
+- [x] **OPT-R7-05**: Remove unused `visibleLayers`/`roofMaterial` from `surfaces:assembly` `geometryKey`; add `.min(3)` to `SurfacesFloorFinishNode.polygon` — `src/nodes/assembly.ts`, `src/nodes/floor-finish.ts`
+- [x] **OPT-R7-06**: Share `skinGeo` on `side === 'both'` walls; anchor ceiling slab to `elevationY`; `.trim()` `colorHex` in `materials.ts` — `src/cad/surfaces-geometry.ts`, `src/cad/materials.ts`
+- [x] **OPT-R7-07**: Add `paint`/`insulation`/`sheathing` to `PEEL_DOMAINS`; level-scope `sceneAssembly` + visibility parity; add `touchAction: 'none', userSelect: 'none'` + `e.preventDefault()` to 3D cutaway — `src/ui/*.tsx`
+- [x] **OPT-R7-08**: Constrain `MaterialRuleInput` numeric ranges and normalize/validate `roomKind` — `src/agent-tools.ts`, `src/agent-operations.ts`
+- [x] **OPT-R7-09**: Scope `roomSchedule` name fallbacks to unparented nodes; pass `studSpacing` & roof-plane eave LF to attic insulation; use `thicknessIn: 3.25` for wall closed-cell spray foam — `src/surfaces/schedule.ts`
+- [x] **OPT-R7-10**: Align `outdoorZones` null-level fallback to `firstLevelId` and simplify redundant `showerW` ternary — `src/surfaces/autopopulate.ts`
+
+### 🟡 Consistency (nice to fix)
+- [x] **CON-R7-01**: Forward caller overrides in `buildAssemblyCutawayCad` + `(scaled)` legend; deduplicate `ceiling-act-drop-2x2` vs cutaway in `catalog.ts` & align `insulation-exterior-wall-stack` — `src/cad/surfaces-geometry.ts`, `src/cad/catalog.ts`
+- [x] **CON-R7-02**: Expose missing Inspector fields in `parametrics.ts`, wire `includeWeepScreed` into `buildWallSurfaceCad`, and align fallback defaults — `src/nodes/parametrics.ts`, `src/nodes/wall-finish.ts`, `src/cad/surfaces-geometry.ts`
+- [x] **CON-R7-03**: Clarify `surfaces_apply_floor_finish` description + default `tilePattern`; use subscribed `updateNodes` in `surfaces-panel.tsx`; sync `activeTab` in `SurfacesChatCard` — `src/agent-tools.ts`, `src/ui/surfaces-panel.tsx`, `src/ui/chat-card.tsx`
+- [x] **CON-R7-04**: Remove stale `WeakMap-memoized` comment and align fallback defaults in `schedule.ts` — `src/surfaces/schedule.ts`

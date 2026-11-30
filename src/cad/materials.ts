@@ -176,9 +176,9 @@ function buildProceduralMaps(
           break
         }
         case 'shiplap': {
-          // Horizontal nickel-gap shiplap boards (6.5 courses/m)
-          const course = (v * 6.5) % 1
-          const row = Math.floor(v * 6.5)
+          // Horizontal nickel-gap shiplap boards (6 courses/tile, repeated at 6.5/6 = 1.083/m)
+          const course = (v * 6) % 1
+          const row = Math.floor(v * 6)
           if (course < 0.07) {
             shade = 0.45
             height = 0.08
@@ -190,30 +190,32 @@ function buildProceduralMaps(
           break
         }
         case 'stone-ledger': {
-          // Stacked dry-stack ashlar stone courses (8 courses/m, staggered blocks)
+          // Stacked dry-stack ashlar stone courses (8 rows x 3 cols/tile, repeated at 3.2/3 horizontally)
           const row = Math.floor(v * 8)
           const rv = (v * 8) % 1
           const offset = (row % 2) * 0.43 + hash2d(row, 11) * 0.25
-          const colPos = (u * 3.2 + offset) % 1
-          const colIdx = Math.floor(u * 3.2 + offset)
+          const colRaw = u * 3 + offset
+          const colPos = colRaw % 1
+          const colIdx = ((Math.floor(colRaw) % 3) + 3) % 3
           if (rv < 0.09 || colPos < 0.04) {
             shade = 0.42
             height = 0.10
           } else {
             const stoneTone = 0.78 + hash2d(colIdx, row) * 0.36
-            const rough = (hash2d(Math.floor(u * 48), Math.floor(v * 48)) - 0.5) * 0.12
+            const rough = (hash2d(Math.floor(u * 48) % 48, Math.floor(v * 48) % 48) - 0.5) * 0.12
             shade = stoneTone + rough
             height = 0.55 + hash2d(colIdx + 3, row + 7) * 0.42
           }
           break
         }
         case 'brick-bond': {
-          // Running-bond modular clay brick (14 courses/m, 4.5 bricks/m)
+          // Running-bond modular clay brick (14 courses/m, 4 bricks/tile repeated at 4.5/4)
           const row = Math.floor(v * 14)
           const rv = (v * 14) % 1
           const uShift = (row % 2) * 0.5
-          const colPos = (u * 4.5 + uShift) % 1
-          const colIdx = Math.floor(u * 4.5 + uShift)
+          const colRaw = u * 4 + uShift
+          const colPos = colRaw % 1
+          const colIdx = ((Math.floor(colRaw) % 4) + 4) % 4
           if (rv < 0.14 || colPos < 0.06) {
             // Light gray Type S mortar joint
             mixR = 196
@@ -229,11 +231,12 @@ function buildProceduralMaps(
           break
         }
         case 'cmu-block': {
-          // Split-face 8x16 CMU running bond
+          // Split-face 8x16 CMU running bond (5 courses/m, 2 blocks/tile repeated at 2.5/2)
           const row = Math.floor(v * 5)
           const rv = (v * 5) % 1
-          const colPos = (u * 2.5 + (row % 2) * 0.5) % 1
-          const colIdx = Math.floor(u * 2.5 + (row % 2) * 0.5)
+          const colRaw = u * 2 + (row % 2) * 0.5
+          const colPos = colRaw % 1
+          const colIdx = ((Math.floor(colRaw) % 2) + 2) % 2
           if (rv < 0.07 || colPos < 0.04) {
             shade = 0.55
             height = 0.15
@@ -245,27 +248,28 @@ function buildProceduralMaps(
           break
         }
         case 'wood-plank': {
-          // Staggered interior hardwood / LVP planks (7 rows/m)
+          // Staggered interior hardwood / LVP planks (7 rows/m, 1 plank/tile repeated at 1.4/m)
           const row = Math.floor(v * 7)
           const rv = (v * 7) % 1
           const uShift = hash2d(row, 17)
-          const plankPos = (u * 1.4 + uShift) % 1
-          const plankIdx = Math.floor(u * 1.4 + uShift)
+          const plankRaw = u + uShift
+          const plankPos = plankRaw % 1
+          const plankIdx = Math.floor(plankRaw) % 1
           if (rv < 0.045 || plankPos < 0.015) {
             shade = 0.58
             height = 0.25
           } else {
             const tone = 0.88 + hash2d(plankIdx, row) * 0.24
-            const grain = Math.sin(v * 90 + hash2d(plankIdx, row) * 12) * 0.045
+            const grain = Math.sin(v * Math.PI * 2 * 14 + hash2d(plankIdx, row) * 12) * 0.045
             shade = tone + grain
             height = 0.82
           }
           break
         }
         case 'deck-plank': {
-          // Exterior grooved deck boards with crisp dark drainage gaps (6.5 boards/m)
-          const row = Math.floor(v * 6.5)
-          const rv = (v * 6.5) % 1
+          // Exterior grooved deck boards with crisp dark drainage gaps (6 boards/tile repeated at 6.5/6)
+          const row = Math.floor(v * 6)
+          const rv = (v * 6) % 1
           if (rv < 0.11) {
             mixR = 20
             mixG = 22
@@ -274,7 +278,7 @@ function buildProceduralMaps(
             height = 0.05
           } else {
             const tone = 0.90 + hash2d(row, 29) * 0.18
-            const grain = Math.sin(v * 110 + u * 8) * 0.035
+            const grain = Math.sin(v * Math.PI * 2 * 18 + u * Math.PI * 2 * 2) * 0.035
             shade = tone + grain
             height = 0.90
           }
@@ -284,8 +288,9 @@ function buildProceduralMaps(
           // Staggered rectified tile grid with crisp recessed grout lines (3x2/m)
           const row = Math.floor(v * 3)
           const rv = (v * 3) % 1
-          const colPos = (u * 2 + (row % 2) * 0.5) % 1
-          const colIdx = Math.floor(u * 2 + (row % 2) * 0.5)
+          const colRaw = u * 2 + (row % 2) * 0.5
+          const colPos = colRaw % 1
+          const colIdx = ((Math.floor(colRaw) % 2) + 2) % 2
           if (rv < 0.04 || colPos < 0.028) {
             mixR = 148
             mixG = 152
@@ -301,24 +306,24 @@ function buildProceduralMaps(
           break
         }
         case 'marble-vein': {
-          const wave = Math.sin(u * 12 + v * 7 + Math.sin(u * 25 - v * 15) * 0.8)
+          const tau = Math.PI * 2
+          const wave = Math.sin(u * tau * 2 + v * tau * 1 + Math.sin(u * tau * 4 - v * tau * 2) * 0.8)
           const vein = Math.pow(Math.max(0, 1 - Math.abs(wave) * 4.5), 2)
           shade = 1.0 - vein * 0.22
           height = 0.92 - vein * 0.06
           break
         }
         case 'plaster-mottle': {
-          const m1 = Math.sin(u * 14 + Math.cos(v * 11)) * 0.05
+          const tau = Math.PI * 2
+          const m1 = Math.sin(u * tau * 2 + Math.cos(v * tau * 2)) * 0.05
           const m2 = (hash2d(x >> 3, y >> 3) - 0.5) * 0.07
           shade = 0.97 + m1 + m2
           height = 0.75 + m1 * 2
           break
         }
         case 'act-grid': {
-          // 2x2 suspended ACT drop ceiling T-bar grid (~1.64 tiles/m)
-          const gx = (u * 1.64) % 1
-          const gy = (v * 1.64) % 1
-          if (gx < 0.055 || gy < 0.055) {
+          // 2x2 suspended ACT drop ceiling T-bar grid (1 tile/unit repeated at 1.64x1.64/m)
+          if (u < 0.055 || v < 0.055) {
             mixR = 203
             mixG = 213
             mixB = 225
@@ -332,8 +337,8 @@ function buildProceduralMaps(
           break
         }
         case 'standing-seam': {
-          // 24-ga standing seam metal ribs (~2.5 ribs/m = 16" pan)
-          const col = (u * 2.5) % 1
+          // 24-ga standing seam metal ribs (2 pans/tile repeated at 2.5/2 = 1.25 horizontally -> 16" pan)
+          const col = (u * 2) % 1
           if (col < 0.07) {
             shade = 1.18
             height = 0.98
@@ -350,8 +355,8 @@ function buildProceduralMaps(
           // Architectural laminated shingle courses (7 courses/m)
           const row = Math.floor(v * 7)
           const rv = (v * 7) % 1
-          const tab = (u * 3 + (row % 2) * 0.37) % 1
-          const tabIdx = Math.floor(u * 3 + (row % 2) * 0.37)
+          const tabRaw = u * 3 + (row % 2) * 0.37
+          const tabIdx = ((Math.floor(tabRaw) % 3) + 3) % 3
           if (rv < 0.10) {
             shade = 0.48
             height = 0.12
@@ -364,9 +369,9 @@ function buildProceduralMaps(
           break
         }
         case 'clay-barrel': {
-          // Spanish clay barrel tile sinusoidal ribs + horizontal lap
+          // Spanish clay barrel tile sinusoidal ribs + horizontal lap (3 courses/tile repeated at 3.2/3)
           const rib = Math.sin(u * Math.PI * 10)
-          const course = (v * 3.2) % 1
+          const course = (v * 3) % 1
           const lapShade = course < 0.09 ? 0.55 : 0.86 + rib * 0.22
           shade = lapShade
           height = course < 0.09 ? 0.15 : 0.5 + rib * 0.45
@@ -397,9 +402,27 @@ function buildProceduralMaps(
     }
   }
 
+  const [repU, repV]: [number, number] =
+    pattern === 'shiplap' || pattern === 'deck-plank'
+      ? [1, 6.5 / 6]
+      : pattern === 'stone-ledger'
+        ? [3.2 / 3, 1]
+        : pattern === 'brick-bond'
+          ? [4.5 / 4, 1]
+          : pattern === 'cmu-block' || pattern === 'standing-seam'
+            ? [2.5 / 2, 1]
+            : pattern === 'wood-plank'
+              ? [1.4, 1]
+              : pattern === 'act-grid'
+                ? [1.64, 1.64]
+                : pattern === 'clay-barrel'
+                  ? [1, 3.2 / 3]
+                  : [1, 1]
+
   const map = new DataTexture(albedo, size, size, RGBAFormat, UnsignedByteType)
   map.wrapS = RepeatWrapping
   map.wrapT = RepeatWrapping
+  map.repeat.set(repU, repV)
   map.colorSpace = SRGBColorSpace
   map.magFilter = LinearFilter
   map.minFilter = LinearMipmapLinearFilter
@@ -409,6 +432,7 @@ function buildProceduralMaps(
   const bumpMap = new DataTexture(bump, size, size, RGBAFormat, UnsignedByteType)
   bumpMap.wrapS = RepeatWrapping
   bumpMap.wrapT = RepeatWrapping
+  bumpMap.repeat.set(repU, repV)
   bumpMap.magFilter = LinearFilter
   bumpMap.minFilter = LinearMipmapLinearFilter
   bumpMap.generateMipmaps = true
@@ -432,16 +456,17 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
     pattern,
     bumpScale = 0.018,
   }) => {
+    const cleanColor = typeof color === 'string' ? (color.trim() || '#f1efe8') : color
     let map: DataTexture | undefined
     let bumpMap: DataTexture | undefined
     if (useProceduralMaps && pattern) {
-      const pair = buildProceduralMaps(pattern, color)
+      const pair = buildProceduralMaps(pattern, cleanColor)
       map = pair.map
       bumpMap = pair.bumpMap
       createdTextures.push(map, bumpMap)
     }
     const mat = new MeshStandardMaterial({
-      color: map ? 0xffffff : color,
+      color: map ? 0xffffff : cleanColor,
       roughness,
       metalness,
       opacity,
@@ -480,7 +505,7 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
     paintFor(colorHex, finish) {
       const roughness = PAINT_FINISH_ROUGHNESS[finish] ?? 0.75
       const metalness = finish === 'high-gloss' ? 0.08 : finish === 'semi-gloss' ? 0.04 : 0.0
-      return make({ color: colorHex || '#f1efe8', roughness, metalness })
+      return make({ color: colorHex?.trim() || '#f1efe8', roughness, metalness })
     },
     insulationFor(kind) {
       if (kind.startsWith('rockwool')) return make({ color: '#8d8663', roughness: 0.97 })
@@ -535,7 +560,7 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
       }
       return make({
         ...spec,
-        color: colorHex || spec.color,
+        color: colorHex?.trim() || spec.color,
       })
     },
     stoneVeneerFor(kind) {
@@ -578,6 +603,8 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
           return make({ color: '#9ca3af', roughness: 0.48, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.008 })
         case 'porcelain-slab-sintered':
           return make({ color: '#e5e7eb', roughness: 0.22, metalness: 0.05, pattern: 'marble-vein', bumpScale: 0.003 })
+        default:
+          return make({ color: '#4b5563', roughness: 0.14, metalness: 0.08, pattern: 'stucco-grain', bumpScale: 0.004 })
       }
     },
     flooringFor(kind) {
@@ -602,6 +629,8 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
           return make({ color: '#b6895b', roughness: 0.72, pattern: 'stucco-grain', bumpScale: 0.012 })
         case 'bamboo':
           return make({ color: '#c69c65', roughness: 0.44, pattern: 'wood-plank', bumpScale: 0.010 })
+        default:
+          return make({ color: '#9c7c5c', roughness: 0.50, pattern: 'wood-plank', bumpScale: 0.010 })
       }
     },
     tileFor(kind) {

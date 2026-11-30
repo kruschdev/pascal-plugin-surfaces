@@ -5,6 +5,7 @@
  */
 
 import type { ChatToolCardProps } from '@pascal-app/editor'
+import { useSurfacesUi } from './store'
 import { SURFACES_SCHEDULE_VIEW_ID } from './surfaces-panel'
 
 export default function SurfacesChatCard({ toolName, output, state, actions }: ChatToolCardProps) {
@@ -56,7 +57,10 @@ export default function SurfacesChatCard({ toolName, output, state, actions }: C
         )}
         <button
           type="button"
-          onClick={() => actions.openView(SURFACES_SCHEDULE_VIEW_ID)}
+          onClick={() => {
+            useSurfacesUi.getState().setActiveTab(audit && !bom ? 'audit' : bom ? 'bom' : 'rooms')
+            actions.openView(SURFACES_SCHEDULE_VIEW_ID)
+          }}
           style={{ background: 'transparent', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: 11, padding: 0 }}
         >
           Open Surfaces Schedule

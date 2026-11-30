@@ -20,17 +20,18 @@ export default function SurfacesInspectorCard({ node }: { node?: AnyNode }) {
   const uiClimateZone = useSurfacesUi((s) => s.climateZone)
   const setActiveTab = useSurfacesUi((s) => s.setActiveTab)
 
-  const sceneAssembly = useMemo(
-    () => Object.values(nodes).find((n) => n.type === 'surfaces:assembly' && n.visible !== false),
-    [nodes],
-  )
+  const raw = node as unknown as SceneNodeLike | undefined
+  const sceneAssembly = useMemo(() => {
+    const allAsm = Object.values(nodes).filter((n) => n.type === 'surfaces:assembly' && n.visible !== false)
+    const nodeLevelId = raw?.parentId
+    return (nodeLevelId ? allAsm.find((n) => n.parentId === nodeLevelId) : undefined) ?? allAsm[0]
+  }, [nodes, raw?.parentId])
   const effectiveClimateZone: ClimateZone =
     (sceneAssembly?.climateZone as ClimateZone | undefined) ?? uiClimateZone
 
   const audit = useMemo(() => auditSceneSurfaces(nodes, { climateZone: effectiveClimateZone }), [nodes, effectiveClimateZone])
   const schedule = useMemo(() => buildSurfacesSchedule(nodes, { climateZone: effectiveClimateZone }), [nodes, effectiveClimateZone])
 
-  const raw = node as unknown as SceneNodeLike | undefined
   if (!raw) return null
 
   const nodeFindings = audit.findings.filter((f) => f.nodeIds.includes(raw.id))

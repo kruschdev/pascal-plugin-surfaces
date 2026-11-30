@@ -28,8 +28,8 @@ import {
 import { createSurfacesMaterialPool } from './materials'
 
 function safeNum(v: number | undefined, fallback: number, min = -Infinity, max = Infinity): number {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback
-  return Math.max(min, Math.min(max, v))
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback
+  return Math.max(min, Math.min(max, n))
 }
 
 export type WallOpeningHole = {
@@ -54,6 +54,7 @@ export type WallSurfaceCadParams = {
   readonly sheathingKind?: SheathingKind
   readonly sidingKind?: SidingKind
   readonly stoneVeneerKind?: StoneVeneerKind
+  readonly includeWeepScreed?: boolean
   readonly tileMaterial?: TileMaterialKind
   readonly panelingKind?: WallPanelingKind
   readonly plasterKind?: PlasterKind
@@ -274,23 +275,27 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
           container.add(railMesh)
         }
       }
-      // Door & window perimeter casing frames around openings
+      // Door & window perimeter casing frames around openings (stepped proud of running trim to avoid coplanar Z-fighting)
       const casingW = 0.089
+      const casingDepth = trimDepth + 0.004
+      const casingZ = sgn * (wallHalfT + casingDepth / 2 + 0.002)
       for (const h of holes) {
         const openW = h.u1 - h.u0
-        const openH = h.y1 - h.y0
         const midX = (h.u0 + h.u1) / 2 - lenM / 2
-        const midY = (h.y0 + h.y1) / 2
+        const headCenterY = Math.min(heightM - casingW / 2, h.y1 + casingW / 2)
+        const headBottomY = headCenterY - casingW / 2
+        const jambH = Math.max(0.02, Math.min(h.y1, headBottomY) - h.y0)
+        const jambMidY = h.y0 + jambH / 2
         // Head casing
-        const head = new Mesh(new BoxGeometry(openW + casingW * 2, casingW, trimDepth), trimMat)
-        head.position.set(midX, Math.min(heightM - casingW / 2, h.y1 + casingW / 2), zOffset)
+        const head = new Mesh(new BoxGeometry(openW + casingW * 2, casingW, casingDepth), trimMat)
+        head.position.set(midX, headCenterY, casingZ)
         container.add(head)
-        // Left & right jamb casings
-        const leftJamb = new Mesh(new BoxGeometry(casingW, openH, trimDepth), trimMat)
-        leftJamb.position.set(h.u0 - lenM / 2 - casingW / 2, midY, zOffset)
+        // Left & right jamb casings (capped strictly beneath head casing)
+        const leftJamb = new Mesh(new BoxGeometry(casingW, jambH, casingDepth), trimMat)
+        leftJamb.position.set(h.u0 - lenM / 2 - casingW / 2, jambMidY, casingZ)
         container.add(leftJamb)
-        const rightJamb = new Mesh(new BoxGeometry(casingW, openH, trimDepth), trimMat)
-        rightJamb.position.set(h.u1 - lenM / 2 + casingW / 2, midY, zOffset)
+        const rightJamb = new Mesh(new BoxGeometry(casingW, jambH, casingDepth), trimMat)
+        rightJamb.position.set(h.u1 - lenM / 2 + casingW / 2, jambMidY, casingZ)
         container.add(rightJamb)
       }
     }
@@ -324,12 +329,13 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
                   ? pool.paintFor(params.colorHex, params.paintFinish ?? 'eggshell')
                   : pool.drywallFor(params.drywallBoard ?? 'standard-1/2')
 
+  const skinGeo = createPunchedWallSkinGeometry(lenM, heightM, skinT, params.openings)
+  const skinPosY = skinGeo instanceof BoxGeometry ? heightM / 2 : 0
   for (const sgn of signs) {
     const zOffset = sgn * (wallHalfT + skinT / 2 + 0.002)
-    const skinGeo = createPunchedWallSkinGeometry(lenM, heightM, skinT, params.openings)
     const mesh = new Mesh(skinGeo, primaryMat)
     // ExtrudeGeometry rests at y = 0..heightM; BoxGeometry is centered at y = 0
-    mesh.position.set(0, skinGeo instanceof BoxGeometry ? heightM / 2 : 0, zOffset)
+    mesh.position.set(0, skinPosY, zOffset)
     container.add(mesh)
 
     // Subtle architectural siding reveal strips or stone veneer base weep screed (split around doors)
@@ -341,7 +347,7 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
         drip.position.set((span.u0 + span.u1) / 2 - lenM / 2, 0.015, zOffset)
         container.add(drip)
       }
-    } else if (params.jobDomain === 'stone-veneer') {
+    } else if (params.jobDomain === 'stone-veneer' && params.includeWeepScreed !== false) {
       const screedMat = pool.metalFlashing()
       for (const span of computeBaseTrimSpans(lenM, params.openings)) {
         const spanW = span.u1 - span.u0
@@ -475,17 +481,17 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
 
   const mat =
     params.jobDomain === 'ceiling'
-      ? pool.ceilingFor(params.ceilingSystem ?? 'act-drop-2x2')
+      ? pool.ceilingFor(params.ceilingSystem ?? 'drywall-flat')
       : params.jobDomain === 'decking'
         ? pool.deckingFor(params.deckingKind ?? 'composite-trex')
         : params.jobDomain === 'tiling'
           ? pool.tileFor(params.tileMaterial ?? 'porcelain')
-          : pool.flooringFor(params.flooringKind ?? 'lvp-click-lock')
+          : pool.flooringFor(params.flooringKind ?? 'solid-hardwood')
 
   const mesh = new Mesh(geom, mat)
   mesh.position.y =
     params.jobDomain === 'ceiling'
-      ? safeNum(params.ceilingHeightM, 2.7432, 1.5, 8) - thicknessM
+      ? elevationY + safeNum(params.ceilingHeightM, 2.7432, 1.5, 8) - thicknessM
       : elevationY
   group.add(mesh)
   return group
@@ -607,11 +613,12 @@ export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
   slab.position.set(0, thickM / 2, 0)
   group.add(slab)
 
-  // Mitered waterfall skirt edge if selected
+  // Mitered waterfall skirt apron strictly below y = 0 (zero coplanar overlap with primary slab)
   if (params.edgeProfile === 'mitered-waterfall') {
     const skirtH = 0.065
-    const frontEdge = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(lenM, skirtH, 0.02), lenM, skirtH, 0.02), mat)
-    frontEdge.position.set(0, thickM - skirtH / 2, depthM / 2 - 0.01)
+    const dropH = Math.max(0.01, skirtH - thickM)
+    const frontEdge = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(lenM, dropH, 0.02), lenM, dropH, 0.02), mat)
+    frontEdge.position.set(0, -dropH / 2, depthM / 2 - 0.01)
     group.add(frontEdge)
   }
 
@@ -702,7 +709,7 @@ export function getCutawayLegend(preset: CutawayPreset): readonly CutawayLayerLe
     case 'roof-attic-stack':
       return [
         { name: '5/8" Ceiling Sag-Resistant Drywall', colorHex: '#e9e7e0', thicknessLabel: '15.9 mm' },
-        { name: 'Blown-In Cellulose Attic Insulation (R-49)', colorHex: '#b5afa2', thicknessLabel: '340 mm' },
+        { name: 'Blown-In Cellulose Attic Insulation (R-49)', colorHex: '#b5afa2', thicknessLabel: '340 mm (scaled)' },
         { name: '5/8" OSB Structural Roof Decking', colorHex: '#be9554', thicknessLabel: '15.9 mm' },
         { name: 'Synthetic Underlayment + Ice & Water Shield', colorHex: '#64748b', thicknessLabel: '2.0 mm' },
         { name: 'Architectural Shingles / Standing Seam Metal', colorHex: '#3f444c', thicknessLabel: '18.0 mm' },
@@ -771,7 +778,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
   if (params.preset === 'wet-shower-wall') {
     const layers = [
       { depth: 0.089, mat: pool.framingStud(), wFrac: 1.0, hFrac: 1.0 },
-      { depth: 0.089, mat: pool.insulationFor('rockwool-acoustic'), wFrac: 0.88, hFrac: 0.92 },
+      { depth: 0.089, mat: pool.insulationFor(params.insulationKind ?? 'rockwool-acoustic'), wFrac: 0.88, hFrac: 0.92 },
       { depth: 0.013, mat: pool.make({ color: '#94a3b8', roughness: 0.90 }), wFrac: 0.76, hFrac: 0.84 }, // Cement backer
       { depth: 0.004, mat: pool.make({ color: '#ef4444', roughness: 0.55 }), wFrac: 0.64, hFrac: 0.76 }, // RedGard waterproofing
       { depth: 0.006, mat: pool.make({ color: '#9ca3af', roughness: 0.92 }), wFrac: 0.56, hFrac: 0.70 }, // Thinset
@@ -791,7 +798,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
 
   if (params.preset === 'floor-tile-stack') {
     const layers = [
-      { depth: 0.019, mat: pool.sheathingFor('osb-23/32-tg'), wFrac: 1.0, zFrac: 1.0 },
+      { depth: 0.019, mat: pool.sheathingFor(params.sheathingKind ?? 'osb-23/32-tg'), wFrac: 1.0, zFrac: 1.0 },
       { depth: 0.008, mat: pool.make({ color: '#94a3b8', roughness: 0.90 }), wFrac: 0.84, zFrac: 0.86 },
       { depth: 0.006, mat: pool.make({ color: '#9ca3af', roughness: 0.92 }), wFrac: 0.68, zFrac: 0.72 },
       { depth: 0.016, mat: params.tileMaterial ? pool.tileFor(params.tileMaterial) : pool.flooringFor(params.flooringKind ?? 'solid-hardwood'), wFrac: 0.54, zFrac: 0.58 },
@@ -810,9 +817,9 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
 
   if (params.preset === 'roof-attic-stack') {
     const layers = [
-      { depth: 0.016, mat: pool.drywallFor('ceiling-sag-resistant-5/8'), wFrac: 1.0, zFrac: 1.0 },
-      { depth: 0.240, mat: pool.insulationFor('blown-cellulose-r49'), wFrac: 0.86, zFrac: 0.88 },
-      { depth: 0.016, mat: pool.sheathingFor('osb-5/8'), wFrac: 0.73, zFrac: 0.76 },
+      { depth: 0.016, mat: pool.drywallFor(params.drywallBoard ?? 'ceiling-sag-resistant-5/8'), wFrac: 1.0, zFrac: 1.0 },
+      { depth: 0.240, mat: pool.insulationFor(params.insulationKind ?? 'blown-cellulose-r49'), wFrac: 0.86, zFrac: 0.88 },
+      { depth: 0.016, mat: pool.sheathingFor(params.sheathingKind ?? 'osb-5/8'), wFrac: 0.73, zFrac: 0.76 },
       { depth: 0.005, mat: pool.make({ color: '#64748b', roughness: 0.78 }), wFrac: 0.60, zFrac: 0.64 },
       { depth: 0.018, mat: pool.roofingFor(params.roofingKind ?? 'asphalt-architectural'), wFrac: 0.48, zFrac: 0.54 },
     ]
@@ -875,7 +882,7 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
     { depth: 0.140, mat: pool.insulationFor(params.insulationKind ?? 'fiberglass-batt-r21'), wFrac: 0.76, hFrac: 0.84 },
     { depth: 0.012, mat: pool.sheathingFor(params.sheathingKind ?? 'osb-7/16'), wFrac: 0.64, hFrac: 0.76 },
     { depth: 0.004, mat: pool.wrb(), wFrac: 0.53, hFrac: 0.68 },
-    { depth: 0.016, mat: pool.sidingFor(params.sidingKind ?? 'fiber-cement-lap'), wFrac: 0.42, hFrac: 0.60 },
+    { depth: 0.016, mat: pool.sidingFor(params.sidingKind ?? 'fiber-cement-lap', params.paintColorHex), wFrac: 0.42, hFrac: 0.60 },
   ]
   let z = 0
   for (const l of layers) {

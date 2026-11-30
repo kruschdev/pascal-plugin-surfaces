@@ -17,7 +17,16 @@ import { Group } from 'three'
 import { z } from 'zod'
 import { buildFloorSurfaceCad } from '../cad/surfaces-geometry'
 import type { CeilingSystemKind, DeckingKind, FlooringKind, TileAreaKind, TileMaterialKind } from '../surfaces/tables'
-import { DrywallBoardEnum, PaintFinishEnum, TrimPackageKindEnum } from './wall-finish'
+import {
+  DrywallBoardEnum,
+  PaintFinishEnum,
+  TileAreaEnum,
+  TileMaterialEnum,
+  TileSizeEnum,
+  TrimPackageKindEnum,
+} from './wall-finish'
+
+export { TileAreaEnum, TileMaterialEnum, TileSizeEnum }
 
 export const FlooringKindEnum = z.enum([
   'solid-hardwood',
@@ -43,46 +52,6 @@ export const FlooringInstallMethodEnum = z.enum([
 ])
 
 export const FlooringPatternEnum = z.enum(['straight', 'diagonal', 'chevron', 'herringbone'])
-
-export const TileMaterialEnum = z.enum([
-  'porcelain',
-  'ceramic',
-  'marble-tile',
-  'granite-tile',
-  'travertine',
-  'slate',
-  'glass-mosaic',
-  'zellige',
-  'terrazzo',
-])
-
-export const TileSizeEnum = z.enum([
-  '12x12',
-  '12x24',
-  '18x18',
-  '24x24',
-  '6x24-plank',
-  '8x48-plank',
-  'subway-3x6',
-  'subway-4x12',
-  'hex-1',
-  'hex-2',
-  'penny',
-  'mosaic-1x1',
-  'mosaic-2x2',
-])
-
-export const TileAreaEnum = z.enum([
-  'floor',
-  'shower-surround',
-  'tub-surround',
-  'shower-floor',
-  'backsplash',
-  'niche',
-  'accent-wall',
-  'hearth',
-  'pool-waterline',
-])
 
 export const TilePatternEnum = z.enum([
   'straight-stack',
@@ -119,7 +88,7 @@ export const SurfacesFloorFinishNode = BaseNode.extend({
   roomId: z.string().optional(),
   roomName: z.string().default('Living Room'),
   roomKind: z.string().default('living'),
-  polygon: z.array(z.tuple([z.number(), z.number()])).default([
+  polygon: z.array(z.tuple([z.number(), z.number()])).min(3).default([
     [0, 0],
     [4, 0],
     [4, 4],
@@ -253,7 +222,6 @@ export const surfacesFloorFinishRenderDefinition: NodeDefinition<typeof Surfaces
   }),
   capabilities: {
     selectable: { hitVolume: 'bbox' },
-    movable: { axes: ['x', 'y', 'z'], gridSnap: true },
     duplicable: true,
     deletable: true,
     snappable: {},

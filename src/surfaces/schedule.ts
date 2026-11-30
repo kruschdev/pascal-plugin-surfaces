@@ -2,7 +2,7 @@
  * Pure Finish Schedule, Thermal Envelope Summary & Multi-Job Evaluator (`src/surfaces/schedule.ts`).
  *
  * Evaluates all `surfaces:*` nodes in a Pascal scene graph using the Declarative Job-Driven
- * Material Recipe Engine (`calculators.ts` + `recipes.ts`), WeakMap-memoized by scene reference.
+ * Material Recipe Engine (`calculators.ts` + `recipes.ts`).
  *
  * Pure framework-free TypeScript: zero `three`, `react`, `@pascal-app/*`, `next`, or `node:*`.
  */
@@ -222,7 +222,7 @@ export function buildSurfacesSchedule(
       lengthFt = round2(Math.hypot((e[0] ?? 0) - (s[0] ?? 0), (e[1] ?? 0) - (s[1] ?? 0)) * METERS_TO_FEET)
     }
     const heightFt =
-      typeof n.heightM === 'number' && n.heightM > 0
+      typeof n.heightM === 'number' && Number.isFinite(n.heightM) && n.heightM > 0
         ? round2(n.heightM * METERS_TO_FEET)
         : (hostWall?.heightFt ?? 9)
     let openingCount = hostWall?.openingCount ?? 0
@@ -245,9 +245,24 @@ export function buildSurfacesSchedule(
       openingPerimLf = round2(openingPerimLf)
       nodeOpeningAreaSqft = round2(nodeOpeningAreaSqft)
     }
+    const hostWallHeightMatches = !hostWall || Math.abs(heightFt - hostWall.heightFt) <= 0.05
     const singleFaceNetSqft = hostWall
-      ? hostWall.netAreaSqft
+      ? hostWallHeightMatches
+        ? hostWall.netAreaSqft
+        : (() => {
+            const hM = typeof n.heightM === 'number' && Number.isFinite(n.heightM) && n.heightM > 0 ? n.heightM : heightFt / METERS_TO_FEET
+            let clippedOpenSqft = 0
+            for (const op of hostWall.openings) {
+              const clippedH = Math.max(0, Math.min(op.headYM, hM) - Math.max(op.sillYM, 0))
+              const opW = Math.max(0, op.endU - op.startU)
+              if (clippedH > 0.05 && opW > 0.05) {
+                clippedOpenSqft += opW * clippedH * SQM_TO_SQFT
+              }
+            }
+            return round2(Math.max(0, lengthFt * heightFt - clippedOpenSqft))
+          })()
       : round2(Math.max(0, lengthFt * heightFt - nodeOpeningAreaSqft))
+    const singleFaceGrossSqft = hostWall && hostWallHeightMatches ? hostWall.grossAreaSqft : round2(lengthFt * heightFt)
     const netSqft = round2(singleFaceNetSqft * faceCount)
     const nodeName = n.name ?? n.id
 
@@ -263,10 +278,10 @@ export function buildSurfacesSchedule(
             recipe: customRec,
             metrics: {
               netAreaSqft: netSqft,
-              grossAreaSqft: hostWall ? round2(hostWall.grossAreaSqft * faceCount) : netSqft,
+              grossAreaSqft: round2(singleFaceGrossSqft * faceCount),
               perimeterLf: lengthFt * faceCount,
-              openingCount,
-              openingPerimeterLf: openingPerimLf,
+              openingCount: openingCount * faceCount,
+              openingPerimeterLf: round2(openingPerimLf * faceCount),
               cornerCount: 2,
             },
             ctx: { laborRateUsd },
@@ -310,6 +325,24 @@ export function buildSurfacesSchedule(
             substrateWood: true,
             includeGradeDWrb: effectiveWrb === 'grade-d-2layer',
             includeWeepScreed: n.includeWeepScreed !== false,
+            laborRateUsd,
+            override,
+            customRecipes,
+          }),
+        })
+      } else if (domain === 'tiling') {
+        evaluatedJobs.push({
+          nodeId: n.id,
+          nodeName,
+          job: calcTilingJob({
+            netAreaSqft: singleFaceNetSqft,
+            tileMaterial: (n.tileMaterial as TileMaterialKind | undefined) ?? 'ceramic',
+            tileSize: (n.tileSize as TileSizeKind | undefined) ?? 'subway-3x6',
+            areaKind: (n.tileAreaKind as TileAreaKind | undefined) ?? 'accent-wall',
+            groutKind: (n.groutKind as GroutKind | undefined) ?? 'unsanded',
+            includeWaterproofing: Boolean(n.includeWaterproofing),
+            perimeterLf: lengthFt * 2,
+            edgeLf: heightFt * 2,
             laborRateUsd,
             override,
             customRecipes,
@@ -436,8 +469,9 @@ export function buildSurfacesSchedule(
             netAreaSqft: netSqft,
             veneerKind: (n.stoneVeneerKind as StoneVeneerKind | undefined) ?? 'manufactured-stone-veneer',
             perimeterLf: lengthFt * faceCount,
-            cornerCount: 2,
+            cornerCount: round2((heightFt / 8) * 2 * faceCount),
             substrateWood: true,
+            includeGradeDWrb: n.wrbKind === 'grade-d-2layer',
             includeWeepScreed: n.includeWeepScreed !== false,
             laborRateUsd,
             override,
@@ -556,7 +590,7 @@ export function buildSurfacesSchedule(
     if (n.type !== 'surfaces:floor-finish') continue
     const poly = Array.isArray(n.polygon) ? (n.polygon as readonly Vec2[]) : []
     const areaSqft =
-      typeof n.explicitAreaSqft === 'number' && n.explicitAreaSqft > 0
+      typeof n.explicitAreaSqft === 'number' && Number.isFinite(n.explicitAreaSqft) && n.explicitAreaSqft > 0
         ? n.explicitAreaSqft
         : poly.length >= 3
           ? round2(Math.abs(polygonArea2D(poly)) * SQM_TO_SQFT)
@@ -565,6 +599,26 @@ export function buildSurfacesSchedule(
     const domain = String(n.jobDomain ?? 'flooring')
     const override = n.recipeOverride as RecipeOverride | undefined
     const nodeName = n.name ?? n.id
+
+    const isRoomFloor =
+      domain !== 'decking' &&
+      domain !== 'ceiling' &&
+      (domain !== 'tiling' || !n.tileAreaKind || n.tileAreaKind === 'floor' || n.tileAreaKind === 'shower-floor')
+
+    if (isRoomFloor) {
+      if (typeof n.roomId === 'string' && n.roomId) {
+        floorByRoomId.set(n.roomId, n)
+      }
+      if (typeof n.roomName === 'string') {
+        const lower = n.roomName.toLowerCase()
+        if (typeof n.parentId === 'string' && n.parentId) {
+          floorByLevelAndName.set(`${n.parentId}::${lower}`, n)
+        } else {
+          floorByRoomName.set(lower, n)
+        }
+      }
+      totalFloorSqft += areaSqft
+    }
 
     const boundFloorRecipeId = typeof n.customRecipeId === 'string' && n.customRecipeId ? n.customRecipeId : null
     if (boundFloorRecipeId) {
@@ -584,24 +638,6 @@ export function buildSurfacesSchedule(
       }
     }
 
-    const isRoomFloor =
-      domain !== 'decking' &&
-      domain !== 'ceiling' &&
-      (domain !== 'tiling' || !n.tileAreaKind || n.tileAreaKind === 'floor' || n.tileAreaKind === 'shower-floor')
-
-    if (isRoomFloor) {
-      if (typeof n.roomId === 'string' && n.roomId) {
-        floorByRoomId.set(n.roomId, n)
-      }
-      if (typeof n.roomName === 'string') {
-        const lower = n.roomName.toLowerCase()
-        if (typeof n.parentId === 'string' && n.parentId) {
-          floorByLevelAndName.set(`${n.parentId}::${lower}`, n)
-        }
-        floorByRoomName.set(lower, n)
-      }
-      totalFloorSqft += areaSqft
-    }
     const isActiveCeiling = domain === 'ceiling' || (isRoomFloor && n.includeCeilingDrywall !== false)
     if (isActiveCeiling) {
       // Dedicated `jobDomain === 'ceiling'` nodes take precedence over room-floor defaults
@@ -614,8 +650,9 @@ export function buildSurfacesSchedule(
         if (typeof n.parentId === 'string' && n.parentId) {
           const lk = `${n.parentId}::${lower}`
           if (isDedicated || !ceilByLevelAndName.has(lk)) ceilByLevelAndName.set(lk, n)
+        } else if (isDedicated || !ceilByRoomName.has(lower)) {
+          ceilByRoomName.set(lower, n)
         }
-        if (isDedicated || !ceilByRoomName.has(lower)) ceilByRoomName.set(lower, n)
       }
     }
 
@@ -658,7 +695,7 @@ export function buildSurfacesSchedule(
         nodeName,
         job: calcFlooringJob({
           netAreaSqft: areaSqft,
-          flooringKind: (n.flooringKind as FlooringKind | undefined) ?? 'lvp-click-lock',
+          flooringKind: (n.flooringKind as FlooringKind | undefined) ?? 'solid-hardwood',
           installMethod: n.installMethod as FlooringInstallMethod | undefined,
           pattern: (n.flooringPattern as FlooringPattern | undefined) ?? 'straight',
           perimeterLf: Math.max(0, perimLf - 3),
@@ -718,7 +755,6 @@ export function buildSurfacesSchedule(
             includePrimer: true,
             isCeiling: true,
             laborRateUsd,
-            override: domain === 'ceiling' ? override : undefined,
             customRecipes,
           }),
         })
@@ -744,15 +780,17 @@ export function buildSurfacesSchedule(
   let totalCounterSlabSqft = 0
   for (const n of all) {
     if (n.type !== 'surfaces:counter-slab') continue
-    const lenM = typeof n.lengthM === 'number' ? n.lengthM : 2.4
-    const depthM = typeof n.depthM === 'number' ? n.depthM : 0.65
+    const lenM = typeof n.lengthM === 'number' && Number.isFinite(n.lengthM) && n.lengthM > 0 ? n.lengthM : 2.44
+    const depthM = typeof n.depthM === 'number' && Number.isFinite(n.depthM) && n.depthM > 0 ? n.depthM : 0.65
     const netSqft = round2(lenM * METERS_TO_FEET * (depthM * METERS_TO_FEET))
     totalCounterSlabSqft += netSqft
     const edgeLf = round2(lenM * METERS_TO_FEET + (n.application === 'island' ? lenM * METERS_TO_FEET + depthM * METERS_TO_FEET * 2 : 0))
     const slabKind = (n.slabKind as StoneSlabKind | undefined) ?? 'granite-polished'
     const thicknessCm: 2 | 3 = n.thicknessCm === 2 ? 2 : 3
-    const cutoutCount = typeof n.cutoutCount === 'number' ? n.cutoutCount : 1
-    const overhangIn = typeof n.overhangIn === 'number' ? n.overhangIn : 1.5
+    const cutoutCount =
+      typeof n.cutoutCount === 'number' && Number.isFinite(n.cutoutCount) && n.cutoutCount >= 0 ? n.cutoutCount : 1
+    const overhangIn =
+      typeof n.overhangIn === 'number' && Number.isFinite(n.overhangIn) && n.overhangIn >= 0 ? n.overhangIn : 1.5
     const override = n.recipeOverride as RecipeOverride | undefined
     const boundCounterRecipeId = typeof n.customRecipeId === 'string' && n.customRecipeId ? n.customRecipeId : null
     const boundCounterRecipe = boundCounterRecipeId ? getSurfaceRecipe(boundCounterRecipeId, customRecipes) : undefined
@@ -840,21 +878,35 @@ export function buildSurfacesSchedule(
     const hostRoof = typeof n.hostRoofId === 'string' ? roofById.get(n.hostRoofId) : undefined
     const widthFt = hostRoof
       ? hostRoof.widthM * METERS_TO_FEET
-      : (typeof n.widthM === 'number' ? n.widthM : 10) * METERS_TO_FEET
+      : (typeof n.widthM === 'number' && Number.isFinite(n.widthM) && n.widthM > 0 ? n.widthM : 10) * METERS_TO_FEET
     const depthFt = hostRoof
       ? hostRoof.depthM * METERS_TO_FEET
-      : (typeof n.depthM === 'number' ? n.depthM : 8) * METERS_TO_FEET
-    const pitchDeg = typeof n.pitchDeg === 'number' ? n.pitchDeg : (hostRoof?.pitchDeg ?? 26.57)
-    const rise = riseOver12FromDeg(pitchDeg)
-    const flatAreaSqft = hostRoof?.flatAreaSqft ?? round2(widthFt * depthFt)
-    const pitchedAreaSqft = hostRoof?.pitchedAreaSqft ?? round2(flatAreaSqft * pitchMultiplierFromDeg(pitchDeg))
-    totalRoofPitchedSqft += pitchedAreaSqft
-
-    const roofingKind = (n.roofingKind as RoofingKind | undefined) ?? 'asphalt-architectural'
+      : (typeof n.depthM === 'number' && Number.isFinite(n.depthM) && n.depthM > 0 ? n.depthM : 8) * METERS_TO_FEET
     const roofTypeStr = String(n.roofType ?? hostRoof?.roofType ?? 'gable')
+    const pitchDeg =
+      roofTypeStr === 'flat'
+        ? 0
+        : typeof n.pitchDeg === 'number' && Number.isFinite(n.pitchDeg) && n.pitchDeg >= 0
+          ? n.pitchDeg
+          : (hostRoof?.pitchDeg ?? 26.57)
+    const rise = riseOver12FromDeg(pitchDeg)
     const isFlatRoof = roofTypeStr === 'flat' || pitchDeg <= 0.1
     const isHipRoof = roofTypeStr === 'hip' || roofTypeStr === 'dutch' || roofTypeStr === 'mansard'
     const isConicalRoof = roofTypeStr === 'conical'
+    const hostRoofMatches =
+      Boolean(hostRoof) &&
+      Math.abs(pitchDeg - hostRoof!.pitchDeg) <= 0.05 &&
+      roofTypeStr === hostRoof!.roofType
+    const fallbackFlatAreaSqft = isConicalRoof
+      ? round2(Math.max(1, Math.PI * (widthFt / 2) * (depthFt / 2)))
+      : round2(widthFt * depthFt)
+    const flatAreaSqft = hostRoofMatches ? hostRoof!.flatAreaSqft : fallbackFlatAreaSqft
+    const pitchedAreaSqft = hostRoofMatches
+      ? hostRoof!.pitchedAreaSqft
+      : round2(flatAreaSqft * (isFlatRoof ? 1.0 : pitchMultiplierFromDeg(pitchDeg)))
+    totalRoofPitchedSqft += pitchedAreaSqft
+
+    const roofingKind = (n.roofingKind as RoofingKind | undefined) ?? 'asphalt-architectural'
     const shortSideFt = Math.min(widthFt, depthFt)
     const longSideFt = Math.max(widthFt, depthFt)
     const conicalRadiusFt = longSideFt / 2
@@ -878,13 +930,16 @@ export function buildSurfacesSchedule(
         : 0
     const fallbackRidgeHipLf = round2(fallbackRidgeLf + fallbackHipLf)
 
-    const eaveLf = hostRoof?.eaveLf ?? fallbackEaveLf
-    const rakeLf = hostRoof?.rakeLf ?? fallbackRakeLf
-    const ridgeLf = hostRoof?.ridgeLf ?? fallbackRidgeLf
-    const ridgeHipLf = hostRoof?.ridgeHipLf ?? fallbackRidgeHipLf
+    const eaveLf = hostRoofMatches ? hostRoof!.eaveLf : fallbackEaveLf
+    const rakeLf = hostRoofMatches ? hostRoof!.rakeLf : fallbackRakeLf
+    const ridgeLf = hostRoofMatches ? hostRoof!.ridgeLf : fallbackRidgeLf
+    const ridgeHipLf = hostRoofMatches ? hostRoof!.ridgeHipLf : fallbackRidgeHipLf
     const valleyLf = hostRoof?.valleyLf ?? 0
-    const wallFlashingLf = hostRoof?.wallFlashingLf ?? (roofTypeStr === 'shed' ? round2(widthFt) : 0)
-    const pipeBootsCount = typeof n.pipeBoots === 'number' ? n.pipeBoots : Math.max(1, anatomy.crossTrade.plumbingVentStackCount)
+    const wallFlashingLf = hostRoofMatches ? hostRoof!.wallFlashingLf : (roofTypeStr === 'shed' ? round2(widthFt) : 0)
+    const pipeBootsCount =
+      typeof n.pipeBoots === 'number' && Number.isFinite(n.pipeBoots) && n.pipeBoots >= 0
+        ? n.pipeBoots
+        : Math.max(1, anatomy.crossTrade.plumbingVentStackCount)
 
     const override = n.recipeOverride as RecipeOverride | undefined
     const boundRoofRecipeId = typeof n.customRecipeId === 'string' && n.customRecipeId ? n.customRecipeId : null
@@ -1004,32 +1059,52 @@ export function buildSurfacesSchedule(
         )
   const rimJoistSqft = round2(anatomy.totalExteriorPerimeterLf * 0.95) // ~11.5" tall rim band
 
+  const includeAirSealing = asm ? asm.includeAirSealing !== false : false
+
   if (asm && includeInsulation) {
     if (extWallSqft > 0) {
       evaluatedJobs.push({
         nodeId: asm.id,
-        nodeName: 'Exterior Wall Cavity Insulation & Air Sealing',
+        nodeName: includeAirSealing ? 'Exterior Wall Cavity Insulation & Air Sealing' : 'Exterior Wall Cavity Insulation',
         job: calcInsulationJob({
           netAreaSqft: extWallSqft,
           insulationKind: wallInsulKind,
+          thicknessIn: wallInsulKind === 'spray-foam-closed-cell' ? 3.25 : undefined,
           studSpacing,
-          perimeterLf: anatomy.totalExteriorPerimeterLf,
-          openingCount: anatomy.walls.filter((w) => w.isExterior).reduce((s, w) => s + w.openingCount, 0),
-          exteriorBoxCount: anatomy.crossTrade.exteriorElectricalBoxCount,
+          perimeterLf: includeAirSealing ? anatomy.totalExteriorPerimeterLf : 0,
+          openingCount: includeAirSealing
+            ? anatomy.walls.filter((w) => w.isExterior).reduce((s, w) => s + w.openingCount, 0)
+            : 0,
+          exteriorBoxCount: includeAirSealing ? anatomy.crossTrade.exteriorElectricalBoxCount : 0,
           vaporBarrier,
           laborRateUsd,
+          override: includeAirSealing
+            ? undefined
+            : {
+                rulePatches: [
+                  { ruleId: 'caulk', disabled: true },
+                  { ruleId: 'foam-cans', disabled: true },
+                  { ruleId: 'box-gaskets', disabled: true },
+                ],
+              },
           customRecipes,
         }),
       })
     }
     if (atticAreaSqft > 0) {
-      const eaveBays = Math.max(8, Math.ceil((anatomy.totalExteriorPerimeterLf * 0.5) / (studSpacing === '24oc' ? 2 : 1.333)))
+      const totalRoofEaveLf = anatomy.roofPlanes.reduce((s, rp) => s + rp.eaveLf, 0)
+      const atticEaveLf =
+        totalRoofEaveLf > 0
+          ? totalRoofEaveLf
+          : (anatomy.totalExteriorPerimeterLf / Math.max(1, anatomy.levelIds.length)) * 0.5
+      const eaveBays = Math.max(8, Math.ceil(atticEaveLf / (studSpacing === '24oc' ? 2 : 1.333)))
       evaluatedJobs.push({
         nodeId: asm.id,
         nodeName: 'Attic Blown-In Insulation & Rafter Baffles',
         job: calcInsulationJob({
           netAreaSqft: atticAreaSqft,
           insulationKind: atticInsulKind,
+          studSpacing,
           eaveBayCount: eaveBays,
           laborRateUsd,
           customRecipes,
@@ -1061,10 +1136,16 @@ export function buildSurfacesSchedule(
         floorByRoomId.get(r.id) ??
         (levelKey ? floorByLevelAndName.get(levelKey) : undefined) ??
         floorByRoomName.get(rNameLower)
+      const flCustomRec =
+        flNode && typeof flNode.customRecipeId === 'string' && flNode.customRecipeId
+          ? getSurfaceRecipe(flNode.customRecipeId, customRecipes)
+          : undefined
       const floorSpec = flNode
-        ? flNode.jobDomain === 'tiling'
-          ? `${String(flNode.tileMaterial ?? 'porcelain')} tile (${String(flNode.tileSize ?? '12x24')})`
-          : `${String(flNode.flooringKind ?? 'lvp-click-lock')} (${String(flNode.flooringPattern ?? 'straight')})`
+        ? flCustomRec
+          ? flCustomRec.label
+          : flNode.jobDomain === 'tiling'
+            ? `${String(flNode.tileMaterial ?? 'porcelain')} tile (${String(flNode.tileSize ?? '12x24')})`
+            : `${String(flNode.flooringKind ?? 'solid-hardwood')} (${String(flNode.flooringPattern ?? 'straight')})`
         : 'Unassigned'
       const ceilNode =
         ceilByRoomId.get(r.id) ??
@@ -1089,6 +1170,7 @@ export function buildSurfacesSchedule(
               (n) =>
                 n.type === 'surfaces:wall-finish' &&
                 n.side !== 'exterior' &&
+                !n.parentId &&
                 String(n.roomName ?? '').toLowerCase() === rNameLower,
             )
       const drywallWall = roomWalls.find((n) => String(n.jobDomain ?? 'drywall') === 'drywall')

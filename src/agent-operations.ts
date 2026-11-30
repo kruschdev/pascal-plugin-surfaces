@@ -27,8 +27,14 @@ function asRecord(nodes: SceneNodes): Readonly<Record<string, SceneNodeLike>> {
 }
 
 function resolveLevelId(nodes: SceneNodes, requested: string | undefined, ctx: AgentContext): string | null {
-  if (requested && nodes[requested]) return requested
-  if (ctx.activeLevelId && nodes[ctx.activeLevelId]) return ctx.activeLevelId
+  if (requested !== undefined) {
+    const candidate = nodes[requested] as { type?: string } | undefined
+    return candidate?.type === 'level' ? requested : null
+  }
+  if (ctx.activeLevelId) {
+    const active = nodes[ctx.activeLevelId] as { type?: string } | undefined
+    if (active?.type === 'level') return ctx.activeLevelId
+  }
   for (const n of Object.values(nodes)) {
     if ((n as { type?: string }).type === 'level') return (n as { id: string }).id
   }
@@ -106,6 +112,9 @@ export const surfacesAgentOperations = {
     const hostWall = hostWallId
       ? extractBuildingSurfaceAnatomy(asRecord(nodes)).walls.find((w) => w.id === hostWallId)
       : undefined
+    if (hostWallId && !hostWall) {
+      refuse('wall_not_found', `Host wall "${hostWallId}" was not found in the scene.`)
+    }
     const levelId = resolveLevelId(
       nodes,
       (input.levelId as string | undefined) ?? hostWall?.levelId ?? undefined,
@@ -115,6 +124,9 @@ export const surfacesAgentOperations = {
     const id = deterministicId('srfwl', nodes)
     const side = String(input.side ?? 'interior')
     const jobDomain = String(input.jobDomain ?? 'drywall')
+    const isExteriorSurface =
+      side === 'exterior' ||
+      (side === 'both' && (jobDomain === 'siding' || jobDomain === 'stone-veneer' || jobDomain === 'sheathing'))
     const roomName = String(input.roomName ?? 'Living Room')
     const name = String(input.name ?? `${roomName} Wall (${jobDomain})`)
     const openings = Array.isArray(input.openings)
@@ -155,10 +167,10 @@ export const surfacesAgentOperations = {
       wallThicknessM: typeof input.wallThicknessM === 'number' ? input.wallThicknessM : (hostWall?.thicknessM ?? 0.15),
       openings,
       side,
-      exteriorNormalSign: hostWall?.exteriorNormalSign ?? (side === 'exterior' ? 1 : 0),
+      exteriorNormalSign: hostWall?.exteriorNormalSign ?? (isExteriorSurface ? 1 : 0),
       jobDomain,
       roomName,
-      roomKind: String(input.roomKind ?? 'living'),
+      roomKind: String(input.roomKind ?? 'living').trim().toLowerCase(),
       drywallBoard: input.drywallBoard ?? 'standard-1/2',
       drywallSheetSize: '4x8',
       drywallFinishLevel: input.drywallFinishLevel ?? 4,
@@ -171,7 +183,7 @@ export const surfacesAgentOperations = {
             : 1,
       studSpacing: '16oc',
       includePaint: input.includePaint ?? true,
-      paintType: input.paintType ?? (side === 'exterior' ? 'exterior-acrylic' : 'interior-latex'),
+      paintType: input.paintType ?? (isExteriorSurface ? 'exterior-acrylic' : 'interior-latex'),
       paintFinish: input.paintFinish ?? 'eggshell',
       paintTier: 'mid-tier',
       paintCoats: input.paintCoats ?? 2,
@@ -223,7 +235,7 @@ export const surfacesAgentOperations = {
     if (!levelId) refuse('level_not_found', 'No level found in scene to host floor finish.')
     const id = deterministicId('srffl', nodes)
     const roomName = String(input.roomName ?? 'Living Room')
-    const roomKind = String(input.roomKind ?? 'living')
+    const roomKind = String(input.roomKind ?? 'living').trim().toLowerCase()
     const jobDomain = String(input.jobDomain ?? 'flooring')
     const flooringKind = String(input.flooringKind ?? 'solid-hardwood')
     const tileAreaKind = String(input.tileAreaKind ?? 'floor')
@@ -321,6 +333,9 @@ export const surfacesAgentOperations = {
           )
         })()
       : undefined
+    if (hostRoofId && !hostRoof) {
+      refuse('roof_not_found', `Host roof "${hostRoofId}" was not found in the scene.`)
+    }
     const levelId = resolveLevelId(
       nodes,
       (input.levelId as string | undefined) ?? hostRoof?.levelId ?? undefined,

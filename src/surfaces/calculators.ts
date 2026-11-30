@@ -76,9 +76,18 @@ export type SharedCalcOptions = {
 }
 
 function mergeOverride(basePatches: readonly MaterialRulePatch[], user?: RecipeOverride, defaultWastePct?: number): RecipeOverride {
+  const byId = new Map<string, MaterialRulePatch>()
+  for (const p of basePatches) {
+    const prev = byId.get(p.ruleId)
+    byId.set(p.ruleId, prev ? { ...prev, ...p } : p)
+  }
+  for (const p of user?.rulePatches ?? []) {
+    const prev = byId.get(p.ruleId)
+    byId.set(p.ruleId, prev ? { ...prev, ...p } : p)
+  }
   return {
     wastePct: user?.wastePct ?? defaultWastePct,
-    rulePatches: [...basePatches, ...(user?.rulePatches ?? [])],
+    rulePatches: [...byId.values()],
     extraRules: user?.extraRules,
   }
 }
@@ -136,7 +145,7 @@ export function calcDrywallJob(input: DrywallJobInput): EvaluatedSurfaceJob & {
   const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
 
   const patches: MaterialRulePatch[] = [
-    { ruleId: 'sheets', skuId: drywallSheetSku(boardKind, sheetSize), coverageOverride: DRYWALL_SHEET_SQFT[sheetSize] },
+    { ruleId: 'sheets', skuId: drywallSheetSku(boardKind, sheetSize) },
     {
       ruleId: 'screws',
       skuId: boardKind.includes('5/8') ? 'dw-screws-162-lb' : 'dw-screws-125-lb',
@@ -190,8 +199,8 @@ export type PaintJobInput = SharedCalcOptions & {
   readonly isCeiling?: boolean
 }
 
-function paintTopcoatSku(paintType: PaintType, isCeiling: boolean): string {
-  if (isCeiling && paintType === 'interior-latex') return 'pt-ceiling-flat'
+function paintTopcoatSku(paintType: PaintType, isCeiling: boolean, finish: PaintFinish): string {
+  if (isCeiling && paintType === 'interior-latex' && finish === 'flat') return 'pt-ceiling-flat'
   switch (paintType) {
     case 'exterior-acrylic': return 'pt-exterior-acrylic'
     case 'enamel-alkyd-urethane': return 'pt-trim-enamel'
@@ -212,9 +221,10 @@ export function calcPaintJob(input: PaintJobInput): EvaluatedSurfaceJob & {
   readonly coverageSqftPerGal: number
 } {
   const paintType = input.paintType ?? 'interior-latex'
-  const finish: PaintFinish = input.isCeiling ? 'flat' : (input.finish ?? 'eggshell')
-  const coats = input.coats ?? (input.isCeiling ? 1 : 2)
-  const includePrimer = input.includePrimer ?? true
+  const isPrimerOnly = paintType.startsWith('primer-')
+  const finish: PaintFinish = input.finish ?? (input.isCeiling ? 'flat' : 'eggshell')
+  const coats = input.coats ?? (input.isCeiling || isPrimerOnly ? 1 : 2)
+  const includePrimer = isPrimerOnly ? false : (input.includePrimer ?? true)
   const tier = input.qualityTier ?? 'mid-tier'
   const isExterior = paintType === 'exterior-acrylic' || paintType === 'elastomeric-stucco'
   const recipeId = isExterior ? 'paint:exterior-acrylic-system' : 'paint:interior-wall-system'
@@ -225,10 +235,12 @@ export function calcPaintJob(input: PaintJobInput): EvaluatedSurfaceJob & {
       ? 120
       : paintType === 'epoxy-2part'
         ? 250
-        : PAINT_COVERAGE_SQFT_PER_GAL[finish]
+        : paintType === 'limewash-mineral'
+          ? 300
+          : PAINT_COVERAGE_SQFT_PER_GAL[finish]
 
   const patches: MaterialRulePatch[] = [
-    { ruleId: 'topcoat', skuId: paintTopcoatSku(paintType, Boolean(input.isCeiling)), coverageOverride: coverage },
+    { ruleId: 'topcoat', skuId: paintTopcoatSku(paintType, Boolean(input.isCeiling), finish), coverageOverride: coverage },
   ]
   if (paintType === 'elastomeric-stucco' || paintType === 'limewash-mineral') {
     patches.push({ ruleId: 'primer', skuId: 'pt-primer-masonry' })
@@ -708,9 +720,15 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
 } {
   const kind = input.flooringKind ?? 'lvp-click-lock'
   const mapped = FLOORING_SKU_MAP[kind]
-  const method = input.installMethod ?? mapped.defaultMethod
+  const rawMethod = input.installMethod ?? mapped.defaultMethod
+  const method: FlooringInstallMethod =
+    kind === 'epoxy-garage-floor' || kind === 'polished-concrete'
+      ? 'coat'
+      : kind === 'natural-stone-floor' && rawMethod !== 'glue-down' && rawMethod !== 'thinset'
+        ? 'thinset'
+        : rawMethod
   const pattern = input.pattern ?? 'straight'
-  const patternMult = FLOORING_PATTERN_WASTE_MULT[pattern]
+  const patternMult = mapped.recipeId === 'flooring:carpet-pad' ? 1 : FLOORING_PATTERN_WASTE_MULT[pattern]
   const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
 
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
@@ -736,7 +754,7 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
     }
   }
 
-  const baseWaste = input.wastePct ?? recipe.defaultWastePct
+  const baseWaste = Math.max(0, input.override?.wastePct ?? input.wastePct ?? recipe.defaultWastePct)
   const effectiveWastePct = round2(baseWaste * patternMult)
 
   const evaluated = evaluateSurfaceJob({
@@ -924,12 +942,19 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
   const nailPattern = input.nailPattern ?? 'standard-4'
 
   const patches: MaterialRulePatch[] = []
+  let injectMetalIceShield = false
   if (mapped.recipeId === 'roofing:architectural-shingle') {
     patches.push({ ruleId: 'shingles', skuId: mapped.skuId })
     if (input.underlaymentKind === 'felt-15' || input.underlaymentKind === 'felt-30') {
-      patches.push({ ruleId: 'underlayment', skuId: 'rf-underlay-felt15' })
+      patches.push({
+        ruleId: 'underlayment',
+        skuId: 'rf-underlay-felt15',
+        ...(input.underlaymentKind === 'felt-30' ? { coverageOverride: 200 } : {}),
+      })
     } else if (input.underlaymentKind === 'high-temp-ice-water') {
       patches.push({ ruleId: 'underlayment', skuId: 'rf-ice-shield' })
+      patches.push({ ruleId: 'ice-shield-eave', disabled: true })
+      patches.push({ ruleId: 'ice-shield-valley', disabled: true })
     }
     patches.push({ ruleId: 'nails', factor: nailPattern === 'high-wind-6' ? 4.8 : 3.2 })
     if (input.includeDripEdge === false) {
@@ -943,8 +968,14 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
     patches.push({ ruleId: 'panels', skuId: mapped.skuId })
     if (input.underlaymentKind === 'synthetic') {
       patches.push({ ruleId: 'underlayment', skuId: 'rf-underlay-synth' })
+      injectMetalIceShield = true
     } else if (input.underlaymentKind === 'felt-15' || input.underlaymentKind === 'felt-30') {
-      patches.push({ ruleId: 'underlayment', skuId: 'rf-underlay-felt15' })
+      patches.push({
+        ruleId: 'underlayment',
+        skuId: 'rf-underlay-felt15',
+        ...(input.underlaymentKind === 'felt-30' ? { coverageOverride: 200 } : {}),
+      })
+      injectMetalIceShield = true
     }
     if (input.includeDripEdge === false) {
       patches.push({ ruleId: 'drip-edge', disabled: true })
@@ -958,12 +989,39 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
   }
 
   const safePitched = Number.isFinite(input.pitchedAreaSqft) ? Math.max(0, input.pitchedAreaSqft) : 0
-  const wastePct = input.wastePct ?? recipe.defaultWastePct
+  const wastePct = Math.max(0, input.override?.wastePct ?? input.wastePct ?? recipe.defaultWastePct)
   const squares = round2((safePitched / 100) * (1 + wastePct / 100))
   const requiresIceShield =
     input.includeIceShield !== undefined
       ? input.includeIceShield
       : zoneSpec.requiresIceShield || (input.valleyLf ?? 0) > 0
+
+  const mergedRoofOverride = mergeOverride(patches, input.override, input.wastePct)
+  const finalRoofOverride: RecipeOverride = injectMetalIceShield
+    ? {
+        ...mergedRoofOverride,
+        extraRules: [
+          ...(mergedRoofOverride.extraRules ?? []),
+          {
+            id: 'ice-shield-eave',
+            skuId: 'rf-ice-shield',
+            role: 'waterproofing',
+            driver: 'eave-lf',
+            factor: 3,
+            when: { requiresIceShield: true },
+            formulaNote: 'eave LF × 3 ft strip / 200 sqft roll (IRC R905.1.2)',
+          },
+          {
+            id: 'ice-shield-valley',
+            skuId: 'rf-ice-shield',
+            role: 'waterproofing',
+            driver: 'valley-lf',
+            factor: 3,
+            formulaNote: 'valley LF × 3 ft strip / 200 sqft roll',
+          },
+        ],
+      }
+    : mergedRoofOverride
 
   const evaluated = evaluateSurfaceJob({
     recipe,
@@ -983,7 +1041,7 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
       requiresIceShield,
       laborRateUsd: input.laborRateUsd,
     },
-    override: mergeOverride(patches, input.override, input.wastePct),
+    override: finalRoofOverride,
     customSkus: input.customSkus,
   })
 

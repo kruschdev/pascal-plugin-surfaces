@@ -9,6 +9,7 @@
  * Pure framework-free TypeScript: zero `three`, `react`, `@pascal-app/*`, `next`, or `node:*`.
  */
 
+import { belongsToLevel } from '@kruschdev/pascal-mep-kernel/anatomy'
 import { extractBuildingSurfaceAnatomy } from './geometry'
 import {
   CLIMATE_ZONE_SPECS,
@@ -119,7 +120,7 @@ export function planSurfacesAutoPopulate(
   if (clearExisting) {
     for (const n of Object.values(nodes)) {
       if (!n.type.startsWith('surfaces:')) continue
-      if (options.levelId && n.parentId && n.parentId !== options.levelId) continue
+      if (options.levelId && !belongsToLevel(nodes, n, options.levelId)) continue
       deleteIds.push(n.id)
     }
   }
@@ -361,7 +362,7 @@ export function planSurfacesAutoPopulate(
       // Wet shower surround tile in bathrooms
       if (room.roomKind === 'bathroom') {
         const isPrimary = /master|primary|ensuite/i.test(room.name)
-        const showerW = isPrimary ? 1.52 : 1.52
+        const showerW = 1.52
         const showerD = isPrimary ? 1.07 : 0.91
         const [cx, cz] = room.centroid
         create.push({
@@ -477,7 +478,7 @@ export function planSurfacesAutoPopulate(
 
     // 5. Outdoor Deck / Patio / Lanai Hardscape & Swimming Pool Surfaces (excluded from conditioned sqft)
     const outdoorZones = anatomy.rooms.filter(
-      (r) => r.isOutdoor && (r.levelId === lvlId || (r.levelId === null && lvlId === targetLevels[0])),
+      (r) => r.isOutdoor && (r.levelId === lvlId || (r.levelId === null && lvlId === firstLevelId)),
     )
     for (const oz of outdoorZones) {
       const isPool = /\b(pool|piscine|swimming|spa|hot\s*tub|plunge)\b/i.test(oz.name)

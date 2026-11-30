@@ -86,9 +86,14 @@ const TrimPackageKind = z.enum([
   'builder-colonial', 'craftsman-square', 'modern-minimal', 'luxury-crown-wainscot',
 ])
 
+const RoomKind = z.enum([
+  'living', 'dining', 'kitchen', 'bathroom', 'bedroom', 'hallway', 'office',
+  'laundry', 'mudroom', 'utility', 'garage', 'closet', 'pantry', 'exterior', 'other',
+])
+
 const MaterialRuleInput = z.object({
-  id: z.string(),
-  skuId: z.string(),
+  id: z.string().min(1),
+  skuId: z.string().min(1),
   role: z.enum([
     'primary', 'substrate', 'underlayment', 'waterproofing', 'wrb', 'primer',
     'finish', 'adhesive', 'fastener', 'flashing', 'trim', 'sealer', 'consumable',
@@ -100,11 +105,11 @@ const MaterialRuleInput = z.object({
     'valley-lf', 'wall-flashing-lf', 'roof-penetration-count', 'eave-bay-count',
     'exterior-box-count', 'overhang-edge-lf', 'parent-rule-qty', 'fixed',
   ]),
-  parentRuleId: z.string().optional(),
-  factor: z.number().optional(),
-  coverageOverride: z.number().optional(),
+  parentRuleId: z.string().min(1).optional(),
+  factor: z.number().min(0).optional(),
+  coverageOverride: z.number().positive().optional(),
   applyWaste: z.boolean().optional(),
-  wastePctOverride: z.number().optional(),
+  wastePctOverride: z.number().min(0).max(100).optional(),
   formulaNote: z.string().optional(),
 })
 
@@ -175,7 +180,7 @@ export const surfacesAgentTools: PluginAgentTools = {
         side: z.enum(['interior', 'exterior', 'both']).default('interior'),
         jobDomain: z.enum(['drywall', 'paint', 'sheathing', 'siding', 'stone-veneer', 'tiling', 'wall-paneling', 'plaster', 'trim']).default('drywall'),
         roomName: z.string().default('Living Room'),
-        roomKind: z.string().default('living'),
+        roomKind: RoomKind.default('living'),
         drywallBoard: DrywallBoard.default('standard-1/2'),
         drywallFinishLevel: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).default(4),
         drywallLayers: z.number().int().min(1).max(3).optional(),
@@ -215,14 +220,14 @@ export const surfacesAgentTools: PluginAgentTools = {
     },
     {
       name: 'surfaces_apply_floor_finish',
-      title: 'Apply floor, tiling, decking, architectural ceiling, or interior trim job to a room',
-      description: 'Create a flooring, tiling, exterior decking/patio, architectural ceiling (ACT drop grid, wood plank, tin tile), or interior trim finish job for a room polygon.',
+      title: 'Apply floor, tiling, decking, or architectural ceiling job to a room',
+      description: 'Create a flooring, tiling, exterior decking/patio, or architectural ceiling (ACT drop grid, wood plank, tin tile) finish job for a room polygon, with optional interior trim package via includeTrimPackage.',
       runsIn: 'operation',
       input: {
         levelId: z.string().optional(),
         name: z.string().optional(),
         roomName: z.string().default('Living Room'),
-        roomKind: z.string().default('living'),
+        roomKind: RoomKind.default('living'),
         polygon: z.array(Vec2).min(3).default([[0, 0], [4, 0], [4, 4], [0, 4]]),
         jobDomain: z.enum(['flooring', 'tiling', 'decking', 'ceiling']).default('flooring'),
         flooringKind: FlooringKind.default('solid-hardwood'),
@@ -234,7 +239,7 @@ export const surfacesAgentTools: PluginAgentTools = {
         tileMaterial: TileMaterial.default('porcelain'),
         tileSize: z.enum(['12x12', '12x24', '18x18', '24x24', '6x24-plank', '8x48-plank', 'subway-3x6', 'subway-4x12', 'hex-1', 'hex-2', 'penny', 'mosaic-1x1', 'mosaic-2x2']).default('12x24'),
         tileAreaKind: z.enum(['floor', 'shower-surround', 'tub-surround', 'shower-floor', 'backsplash', 'niche', 'accent-wall', 'hearth', 'pool-waterline']).default('floor'),
-        tilePattern: z.enum(['straight-stack', 'brick-offset', 'diagonal', 'herringbone', 'chevron', 'versailles']).optional(),
+        tilePattern: z.enum(['straight-stack', 'brick-offset', 'diagonal', 'herringbone', 'chevron', 'versailles']).default('brick-offset'),
         groutKind: z.enum(['sanded', 'unsanded', 'epoxy']).default('sanded'),
         deckingKind: DeckingKind.default('composite-trex'),
         includeBackerBoard: z.boolean().default(true),
