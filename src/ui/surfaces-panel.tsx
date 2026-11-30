@@ -117,10 +117,38 @@ export default function SurfacesHostPanel() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const record = nodes as unknown as Readonly<Record<string, SceneNodeLike>>
   const levelId = activeLevelOf(nodes, selectedLevelId)
+  const sceneAssembly = useMemo(
+    () => Object.values(record).find((n) => n.type === 'surfaces:assembly' && n.visible !== false),
+    [record],
+  )
+  const effectiveClimateZone: ClimateZone =
+    (sceneAssembly?.climateZone as ClimateZone | undefined) ?? climateZone
 
-  const audit = useMemo(() => auditSceneSurfaces(record, { climateZone }), [record, climateZone])
-  const schedule = useMemo(() => buildSurfacesSchedule(record, { climateZone }), [record, climateZone])
-  const bom = useMemo(() => buildSurfacesBom(record, { climateZone, schedule }), [record, climateZone, schedule])
+  const audit = useMemo(() => auditSceneSurfaces(record, { climateZone: effectiveClimateZone }), [record, effectiveClimateZone])
+  const schedule = useMemo(() => buildSurfacesSchedule(record, { climateZone: effectiveClimateZone }), [record, effectiveClimateZone])
+  const bom = useMemo(() => buildSurfacesBom(record, { climateZone: effectiveClimateZone, schedule }), [record, effectiveClimateZone, schedule])
+
+  const effectiveHiddenDomains = useMemo(() => {
+    const out: Record<SurfaceDomain, boolean> = { ...hiddenDomains }
+    for (const d of PEEL_DOMAINS) {
+      let matched = 0
+      let hiddenCount = 0
+      for (const n of Object.values(record)) {
+        if (!n.type.startsWith('surfaces:')) continue
+        const match =
+          (d === 'stone-slab' && n.type === 'surfaces:counter-slab') ||
+          (d === 'roofing' && n.type === 'surfaces:roof-finish') ||
+          n.jobDomain === d
+        if (!match) continue
+        matched += 1
+        if (n.visible === false) hiddenCount += 1
+      }
+      if (matched > 0) {
+        out[d] = hiddenCount === matched
+      }
+    }
+    return out
+  }, [record, hiddenDomains])
 
   const runAutoPopulate = () => {
     if (!levelId) {
@@ -268,7 +296,7 @@ export default function SurfacesHostPanel() {
             : rec.type === 'surfaces:roof-finish'
               ? 'roofing'
               : rec.jobDomain
-        const isHidden = nodeDomain ? Boolean(hiddenDomains[nodeDomain]) : false
+        const isHidden = nodeDomain ? Boolean(effectiveHiddenDomains[nodeDomain]) : false
         return isHidden ? { ...entry, node: { ...entry.node, visible: false } } : entry
       })
       runAsSingleSceneHistoryStep(useScene, () => {
@@ -282,8 +310,11 @@ export default function SurfacesHostPanel() {
   }
 
   const toggleLayerPeel = (domain: SurfaceDomain) => {
-    const nextHidden = !hiddenDomains[domain]
-    toggleDomainVisibility(domain)
+    const currentlyHidden = effectiveHiddenDomains[domain]
+    const nextHidden = !currentlyHidden
+    if (Boolean(hiddenDomains[domain]) !== nextHidden) {
+      toggleDomainVisibility(domain)
+    }
     const updates: Array<{ id: string; data: { visible: boolean } }> = []
     for (const n of Object.values(record)) {
       if (!n.type.startsWith('surfaces:')) continue
@@ -475,7 +506,7 @@ export default function SurfacesHostPanel() {
       {/* Layer-Peel Visibility Toggles */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
         {PEEL_DOMAINS.map((d) => {
-          const hidden = hiddenDomains[d]
+          const hidden = effectiveHiddenDomains[d]
           return (
             <button
               key={d}

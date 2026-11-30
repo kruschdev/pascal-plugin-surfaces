@@ -67,9 +67,18 @@ export function buildSurfacesBom(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: SurfacesPricingOptions = {},
 ): SurfacesBomResult {
-  const laborRateUsd = options.laborRateUsd ?? 65
-  const materialMarkupPct = options.materialMarkupPct ?? 0
-  const salesTaxPct = options.salesTaxPct ?? 0
+  const laborRateUsd =
+    typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd)
+      ? Math.max(0, options.laborRateUsd)
+      : 65
+  const materialMarkupPct =
+    typeof options.materialMarkupPct === 'number' && Number.isFinite(options.materialMarkupPct)
+      ? Math.max(0, options.materialMarkupPct)
+      : 0
+  const salesTaxPct =
+    typeof options.salesTaxPct === 'number' && Number.isFinite(options.salesTaxPct)
+      ? Math.max(0, options.salesTaxPct)
+      : 0
   const schedule =
     options.schedule ??
     buildSurfacesSchedule(nodes, {

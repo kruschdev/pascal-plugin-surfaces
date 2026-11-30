@@ -11,7 +11,9 @@ export default function SurfacesChatCard({ toolName, output, state, actions }: C
   const data = output?.data as Record<string, unknown> | undefined
   const summary = typeof data?.summary === 'string' ? data.summary : null
   const bom = data?.bom as { grandTotalUsd?: number; totalLaborHours?: number; lines?: unknown[] } | undefined
-  const audit = data?.audit as { errorCount?: number; warningCount?: number; passed?: boolean } | undefined
+  const audit = (data?.audit ?? (typeof data?.passed === 'boolean' ? data : undefined)) as
+    | { errorCount?: number; warningCount?: number; passed?: boolean }
+    | undefined
   const nodeId = typeof data?.nodeId === 'string' ? data.nodeId : null
 
   return (

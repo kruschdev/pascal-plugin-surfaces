@@ -11,17 +11,24 @@ import { openEditorView, useScene } from '@pascal-app/editor'
 import { useMemo } from 'react'
 import { auditSceneSurfaces } from '../surfaces/audit'
 import { buildSurfacesSchedule } from '../surfaces/schedule'
-import type { SceneNodeLike } from '../surfaces/tables'
+import type { ClimateZone, SceneNodeLike } from '../surfaces/tables'
 import { useSurfacesUi } from './store'
 import { SURFACES_SCHEDULE_VIEW_ID } from './surfaces-panel'
 
 export default function SurfacesInspectorCard({ node }: { node?: AnyNode }) {
   const nodes = useScene((s) => s.nodes) as unknown as Readonly<Record<string, SceneNodeLike>>
-  const climateZone = useSurfacesUi((s) => s.climateZone)
+  const uiClimateZone = useSurfacesUi((s) => s.climateZone)
   const setActiveTab = useSurfacesUi((s) => s.setActiveTab)
 
-  const audit = useMemo(() => auditSceneSurfaces(nodes, { climateZone }), [nodes, climateZone])
-  const schedule = useMemo(() => buildSurfacesSchedule(nodes, { climateZone }), [nodes, climateZone])
+  const sceneAssembly = useMemo(
+    () => Object.values(nodes).find((n) => n.type === 'surfaces:assembly' && n.visible !== false),
+    [nodes],
+  )
+  const effectiveClimateZone: ClimateZone =
+    (sceneAssembly?.climateZone as ClimateZone | undefined) ?? uiClimateZone
+
+  const audit = useMemo(() => auditSceneSurfaces(nodes, { climateZone: effectiveClimateZone }), [nodes, effectiveClimateZone])
+  const schedule = useMemo(() => buildSurfacesSchedule(nodes, { climateZone: effectiveClimateZone }), [nodes, effectiveClimateZone])
 
   const raw = node as unknown as SceneNodeLike | undefined
   if (!raw) return null

@@ -90,7 +90,7 @@ describe('Round 3 /audit-fix Regression Suite (BUG-A1..BUG-A9)', () => {
             defaultWastePct: 12,
             layers: [],
             rules: [
-              { id: 'soapstone', skuId: 'sl-soapstone-sqft', role: 'primary', driver: 'net-area-sqft', applyWaste: true },
+              { id: 'soapstone', skuId: 'sl-soapstone', role: 'primary', driver: 'net-area-sqft', applyWaste: true },
             ],
           },
           'custom:copper-roof': {
@@ -102,7 +102,7 @@ describe('Round 3 /audit-fix Regression Suite (BUG-A1..BUG-A9)', () => {
             defaultWastePct: 10,
             layers: [],
             rules: [
-              { id: 'metal', skuId: 'rf-metal-standing-seam', role: 'primary', driver: 'pitched-roof-sqft', applyWaste: true },
+              { id: 'metal', skuId: 'rf-metal-standing', role: 'primary', driver: 'pitched-roof-sqft', applyWaste: true },
             ],
           },
         },
@@ -129,8 +129,14 @@ describe('Round 3 /audit-fix Regression Suite (BUG-A1..BUG-A9)', () => {
       },
     }
     const schedule = buildSurfacesSchedule(scene)
-    expect(schedule.evaluatedJobs.some((j) => j.nodeId === 'slab_1' && j.job.recipeId === 'custom:soapstone-artisan')).toBe(true)
-    expect(schedule.evaluatedJobs.some((j) => j.nodeId === 'roof_1' && j.job.recipeId === 'custom:copper-roof')).toBe(true)
+    const slabEval = schedule.evaluatedJobs.find((j) => j.nodeId === 'slab_1' && j.job.recipeId === 'custom:soapstone-artisan')
+    const roofEval = schedule.evaluatedJobs.find((j) => j.nodeId === 'roof_1' && j.job.recipeId === 'custom:copper-roof')
+    expect(slabEval).toBeDefined()
+    expect(slabEval!.job.lines.length).toBeGreaterThan(0)
+    expect(slabEval!.job.totalUsd).toBeGreaterThan(0)
+    expect(roofEval).toBeDefined()
+    expect(roofEval!.job.lines.length).toBeGreaterThan(0)
+    expect(roofEval!.job.totalUsd).toBeGreaterThan(0)
     expect(schedule.counterSchedule.length).toBe(1)
     expect(schedule.roofSchedule.length).toBe(1)
   })

@@ -177,14 +177,18 @@ export const surfacesAgentOperations = {
       paintCoats: input.paintCoats ?? 2,
       includePrimer: input.includePrimer ?? true,
       ...(resolvedColorHex !== undefined ? { colorHex: resolvedColorHex } : {}),
-      includeSheathing: input.includeSheathing ?? true,
+      includeSheathing:
+        typeof input.includeSheathing === 'boolean'
+          ? input.includeSheathing
+          : jobDomain === 'siding' || jobDomain === 'stone-veneer' || jobDomain === 'sheathing',
       sheathingKind,
       wrbKind: input.wrbKind ?? defaultWrb,
       sidingKind: input.sidingKind ?? 'fiber-cement-lap',
       stoneVeneerKind: input.stoneVeneerKind,
       insulationKind: input.insulationKind,
-      includeWeepScreed: true,
-      gradeClearanceIn: jobDomain === 'stone-veneer' ? 4 : 6,
+      includeWeepScreed: typeof input.includeWeepScreed === 'boolean' ? input.includeWeepScreed : true,
+      gradeClearanceIn:
+        typeof input.gradeClearanceIn === 'number' ? input.gradeClearanceIn : jobDomain === 'stone-veneer' ? 4 : 6,
       ...(input.tileMaterial ? { tileMaterial: input.tileMaterial } : {}),
       ...(input.tileSize ? { tileSize: input.tileSize } : {}),
       ...(input.tileAreaKind ? { tileAreaKind: input.tileAreaKind } : {}),
@@ -258,14 +262,14 @@ export const surfacesAgentOperations = {
       flooringKind,
       installMethod: input.installMethod ?? defaultInstallMethod,
       flooringPattern: input.flooringPattern ?? 'straight',
-      needsLeveling: false,
+      needsLeveling: Boolean(input.needsLeveling),
       substrateWood: typeof input.substrateWood === 'boolean' ? input.substrateWood : defaultSubstrateWood,
       substrateConcrete: typeof input.substrateConcrete === 'boolean' ? input.substrateConcrete : roomKind === 'garage',
       includeVaporBarrier: typeof input.includeVaporBarrier === 'boolean' ? input.includeVaporBarrier : true,
       tileMaterial: input.tileMaterial ?? 'porcelain',
       tileSize: input.tileSize ?? '12x24',
       tileAreaKind,
-      tilePattern: 'brick-offset',
+      tilePattern: input.tilePattern ?? 'brick-offset',
       groutKind: input.groutKind ?? 'sanded',
       includeBackerBoard: input.includeBackerBoard ?? true,
       includeWaterproofing:
@@ -340,17 +344,19 @@ export const surfacesAgentOperations = {
       depthM: typeof input.depthM === 'number' ? input.depthM : (hostRoof?.depthM ?? 8),
       pitchDeg: typeof input.pitchDeg === 'number' ? input.pitchDeg : (hostRoof?.pitchDeg ?? 26.57),
       roofingKind,
-      underlaymentKind: 'synthetic',
-      nailPattern: 'standard-4',
+      underlaymentKind: input.underlaymentKind ?? 'synthetic',
+      nailPattern: input.nailPattern ?? 'standard-4',
       includeRoofSheathing: input.includeRoofSheathing ?? true,
-      roofSheathingKind: 'osb-5/8',
+      roofSheathingKind: input.roofSheathingKind ?? 'osb-5/8',
       includeIceShield: input.includeIceShield ?? true,
-      includeDripEdge: true,
-      includeRidgeVent: resolvedRoofType !== 'flat',
+      includeDripEdge: typeof input.includeDripEdge === 'boolean' ? input.includeDripEdge : true,
+      includeRidgeVent: typeof input.includeRidgeVent === 'boolean' ? input.includeRidgeVent : resolvedRoofType !== 'flat',
       hasSoffitIntake:
-        typeof input.includeSoffitFascia === 'boolean'
-          ? input.includeSoffitFascia
-          : resolvedRoofType !== 'flat',
+        typeof input.hasSoffitIntake === 'boolean'
+          ? input.hasSoffitIntake
+          : typeof input.includeSoffitFascia === 'boolean'
+            ? input.includeSoffitFascia
+            : resolvedRoofType !== 'flat',
       includeSoffitFascia:
         typeof input.includeSoffitFascia === 'boolean'
           ? input.includeSoffitFascia

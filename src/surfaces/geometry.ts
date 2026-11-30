@@ -202,9 +202,11 @@ function analyzeRoofSegment(seg: CanonicalRoofSegment): SurfaceRoofPlaneAnalysis
     case 'dutch':
     case 'mansard': {
       eaveLf = round2(2 * (widthFt + depthFt))
-      ridgeLf = round2(Math.max(0, widthFt - depthFt))
-      const hipRun = (depthFt / 2) * Math.SQRT2
-      const hipLen = Math.hypot(hipRun, (depthFt / 2) * (riseOver12 / 12))
+      const shortSide = Math.min(widthFt, depthFt)
+      const longSide = Math.max(widthFt, depthFt)
+      ridgeLf = round2(longSide - shortSide)
+      const hipRun = (shortSide / 2) * Math.SQRT2
+      const hipLen = Math.hypot(hipRun, (shortSide / 2) * (riseOver12 / 12))
       hipLf = round2(4 * hipLen)
       ridgeHipLf = round2(ridgeLf + hipLf)
       break

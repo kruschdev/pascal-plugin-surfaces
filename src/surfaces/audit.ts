@@ -521,14 +521,16 @@ export function auditSceneSurfaces(
     const app = String(n.application ?? 'kitchen-counter')
     const isMarble = slabKind.startsWith('marble-')
     const isGranite = slabKind.startsWith('granite-')
+    const isQuartzite = slabKind === 'quartzite-natural'
     const maxUnsupported = isMarble ? 6 : 10
 
-    if ((isMarble || isGranite) && overhangIn > maxUnsupported && !hasSupportBrackets) {
+    if ((isMarble || isGranite || isQuartzite) && overhangIn > maxUnsupported && !hasSupportBrackets) {
+      const stoneLabel = isMarble ? 'Marble' : isQuartzite ? 'Quartzite' : 'Granite'
       push(
         'SRF-NSI-SLAB-OVERHANG',
         'error',
         'NSI Dimension Stone Design Manual',
-        `${isMarble ? 'Marble' : 'Granite'} overhang (${overhangIn}") exceeds ${maxUnsupported}" unsupported limit`,
+        `${stoneLabel} overhang (${overhangIn}") exceeds ${maxUnsupported}" unsupported limit`,
         `Install concealed steel support brackets/corbels at max 24" OC beneath overhangs greater than ${maxUnsupported}".`,
         [n.id],
       )
@@ -606,7 +608,9 @@ export function auditSceneSurfaces(
         [n.id],
       )
     }
-    if (!isFlat && n.includeRidgeVent !== false && (n.hasSoffitIntake === false || n.includeSoffitFascia === false)) {
+    const roofTypeStr = String(n.roofType ?? 'gable')
+    const hasRidgeGeometry = roofTypeStr !== 'flat' && roofTypeStr !== 'conical'
+    if (!isFlat && hasRidgeGeometry && n.includeRidgeVent !== false && (n.hasSoffitIntake === false || n.includeSoffitFascia === false)) {
       push(
         'SRF-IRC-R806-VENT-BALANCE',
         'error',

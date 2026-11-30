@@ -83,3 +83,31 @@
 - [x] **R5-C5**: Resolved `hostWallId`/`hostRoofId` globally before `resolveLevelId` (including parent segmented `roof.id` fallback) so multi-story MCP calls inherit upper-level geometry & parent level — `src/agent-operations.ts`
 - [x] **R5-C6**: Derived `firstLevelId`/`topLevelId` in `autopopulate.ts` from full `anatomy.levelIds` so single-level autopopulate never pulls building-level roofs onto Level 1
 - [x] **R5-C7**: Level-scoped `floorByLevelAndName` + indexed dedicated `jobDomain: 'ceiling'` nodes for `roomSchedule`, removed 1-sqft clamp on degenerate standalone walls, forwarded `override` to companion ceiling paint, applied `override.wastePct` to custom counter/roof summary fields, and scaled `faceCount` on interior `side === 'both'` walls — `src/surfaces/schedule.ts`
+
+## 🔴 Round 6 `/audit-fix` Findings (Approved Backlog)
+
+### 🔴 Bugs (must fix)
+- [x] **BUG-R6-01**: Gate exterior companion sheathing to cladding domains (`siding`/`stone-veneer`) and forward `override` on standalone `jobDomain: 'sheathing'` — `src/surfaces/schedule.ts:280-388`
+- [x] **BUG-R6-02**: Make Zod `paintType`/`ceilingSystem` `.optional()` in `agent-tools.ts` so `agent-operations.ts` dynamic defaults work, and expose missing supported optional fields — `src/agent-tools.ts`, `src/agent-operations.ts`
+- [x] **BUG-R6-03**: Fix Hip/Dutch/Mansard roof `ridgeLf` and `hipLf` when `depthFt > widthFt` using `min`/`max` side lengths — `src/surfaces/geometry.ts:201-211`, `src/surfaces/schedule.ts:856-862`
+- [x] **BUG-R6-04**: Support top-level `SurfaceAuditResult` in `SurfacesChatCard` for `surfaces_audit_code` — `src/ui/chat-card.tsx:14`
+- [x] **BUG-R6-05**: Use stable client row keys in `SurfacesScheduleView` custom recipe builder so rule ID input never drops focus — `src/ui/schedule-view.tsx:346`
+- [x] **BUG-R6-06**: Derive `effectiveClimateZone` from scene `surfaces:assembly` across `SurfacesHostPanel`, `SurfacesScheduleView`, and `SurfacesInspectorCard` — `src/ui/*.tsx`
+- [x] **BUG-R6-07**: Add `sealer` & gated `grade-d-wrb` to `stone-veneer:brick-veneer` without WRB double-counting on `sidingKind: 'brick-veneer'` — `src/surfaces/recipes.ts:777-793`, `src/surfaces/calculators.ts:507-540`, `src/surfaces/schedule.ts:298-313`
+- [x] **BUG-R6-08**: Move `poly-6mil` vapor retarder from rim-joist closed-cell spray foam to exterior wall cavity batt insulation — `src/surfaces/schedule.ts:990-1034`, `src/surfaces/calculators.ts:334`, `src/surfaces/recipes.ts:571-610`
+- [x] **BUG-R6-09**: Add `'thinset'` mortar rule for `natural-stone-floor` and avoid double-billing baseboard when `includeTrimPackage: true` — `src/surfaces/recipes.ts:851-860`, `src/surfaces/calculators.ts:680-692`, `src/surfaces/schedule.ts:652-670`
+- [x] **BUG-R6-10**: Resolve `roomSchedule` `drywallSpec`/`paintSpec` by actual wall `jobDomain` and `includePaint` flag — `src/surfaces/schedule.ts:1061-1081`
+
+### 🟠 Optimizations / Edge Cases (should fix)
+- [x] **OPT-R6-01**: Sanitize `NaN`/negative `laborRateUsd`, `materialMarkupPct`, and `salesTaxPct` in `pricing.ts` and `recipes.ts`
+- [x] **OPT-R6-02**: Disable `seam-tape` in `calcSheathingJob` when `!isZip && (wrbKind === 'none' || wrbKind === 'grade-d-2layer')` — `src/surfaces/calculators.ts:390-397`
+- [x] **OPT-R6-03**: Emit a single whole-building `surfaces:assembly` on `targetLevels[0]` during multi-level autopopulate — `src/surfaces/autopopulate.ts:154-194`
+- [x] **OPT-R6-04**: Scale opening trim LF and `openingCount` by `faceCount` on interior `side === 'both'` drywall+paint walls — `src/surfaces/schedule.ts:520-532`
+- [x] **OPT-R6-05**: Derive Layer-Peel domain hidden state from actual scene node visibility — `src/ui/surfaces-panel.tsx:284-301`
+- [x] **OPT-R6-06**: Include `quartzite-natural` in `SRF-NSI-SLAB-OVERHANG` and skip `SRF-IRC-R806-VENT-BALANCE` on ridge-less `flat`/`conical` roofs — `src/surfaces/audit.ts`
+
+### 🟡 Consistency (nice to fix)
+- [x] **CON-R6-01**: Expose missing audit/schedule-relevant Inspector fields in `src/nodes/parametrics.ts`
+- [x] **CON-R6-02**: Fix nonexistent SKU IDs in `src/__tests__/audit-fix-round3.test.ts:93,105`
+- [x] **CON-R6-03**: Accurate countertop display labels in `autopopulate.ts:398` and complete `DRIVERS` list in `schedule-view.tsx:43-63`
+- [x] **CON-R6-04**: Sync stale counts/comments in `README.md`, `docs/ARCHITECTURE.md`, `scripts/export-cad-catalog.ts`, and `src/surfaces/tables.ts`

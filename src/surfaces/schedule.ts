@@ -279,7 +279,8 @@ export function buildSurfacesSchedule(
 
     if (side === 'exterior') {
       const domain = String(n.jobDomain ?? 'siding')
-      if (n.includeSheathing !== false) {
+      const isCladdingDomain = domain === 'siding' || domain === 'stone-veneer'
+      if (isCladdingDomain && n.includeSheathing !== false) {
         evaluatedJobs.push({
           nodeId: n.id,
           nodeName: `${nodeName} — Sheathing & WRB`,
@@ -296,6 +297,7 @@ export function buildSurfacesSchedule(
         })
       }
       if (domain === 'stone-veneer') {
+        const effectiveWrb = (n.wrbKind as WrbKind | undefined) ?? 'grade-d-2layer'
         evaluatedJobs.push({
           nodeId: n.id,
           nodeName,
@@ -305,6 +307,7 @@ export function buildSurfacesSchedule(
             perimeterLf: lengthFt,
             cornerCount: round2((heightFt / 8) * 2),
             substrateWood: true,
+            includeGradeDWrb: n.includeSheathing === false || effectiveWrb === 'grade-d-2layer',
             includeWeepScreed: n.includeWeepScreed !== false,
             laborRateUsd,
             override,
@@ -367,24 +370,22 @@ export function buildSurfacesSchedule(
           }),
         })
       } else if (domain === 'sheathing') {
-        // Standalone exterior sheathing + WRB job: already evaluated above when includeSheathing !== false
-        if (n.includeSheathing === false) {
-          evaluatedJobs.push({
-            nodeId: n.id,
-            nodeName,
-            job: calcSheathingJob({
-              netAreaSqft: singleFaceNetSqft,
-              sheathingKind: (n.sheathingKind as SheathingKind | undefined) ?? 'osb-7/16',
-              wrbKind: (n.wrbKind as WrbKind | undefined) ?? 'tyvek-housewrap',
-              application: 'wall',
-              perimeterLf: lengthFt,
-              openingCount,
-              laborRateUsd,
-              override,
-              customRecipes,
-            }),
-          })
-        }
+        // Standalone exterior sheathing + WRB job: forward node recipeOverride directly
+        evaluatedJobs.push({
+          nodeId: n.id,
+          nodeName,
+          job: calcSheathingJob({
+            netAreaSqft: singleFaceNetSqft,
+            sheathingKind: (n.sheathingKind as SheathingKind | undefined) ?? 'osb-7/16',
+            wrbKind: (n.wrbKind as WrbKind | undefined) ?? 'tyvek-housewrap',
+            application: 'wall',
+            perimeterLf: lengthFt,
+            openingCount,
+            laborRateUsd,
+            override,
+            customRecipes,
+          }),
+        })
       } else {
         evaluatedJobs.push({
           nodeId: n.id,
@@ -517,7 +518,7 @@ export function buildSurfacesSchedule(
           }),
         })
         if (n.includePaint !== false) {
-          const trimLf = round2(lengthFt * faceCount + openingPerimLf * 0.5)
+          const trimLf = round2((lengthFt + openingPerimLf * 0.5) * faceCount)
           evaluatedJobs.push({
             nodeId: n.id,
             nodeName: `${nodeName} — Paint`,
@@ -529,7 +530,7 @@ export function buildSurfacesSchedule(
               coats: typeof n.paintCoats === 'number' ? n.paintCoats : 2,
               includePrimer: n.includePrimer !== false,
               trimLf,
-              openingCount,
+              openingCount: openingCount * faceCount,
               laborRateUsd,
               customRecipes,
             }),
@@ -662,6 +663,7 @@ export function buildSurfacesSchedule(
           needsLeveling: Boolean(n.needsLeveling),
           substrateConcrete: Boolean(n.substrateConcrete),
           includeVaporBarrier: n.includeVaporBarrier !== false,
+          includeBaseboard: !n.includeTrimPackage,
           laborRateUsd,
           override,
           customRecipes,
@@ -851,13 +853,15 @@ export function buildSurfacesSchedule(
     const isHipRoof = roofTypeStr === 'hip' || roofTypeStr === 'dutch' || roofTypeStr === 'mansard'
     const fallbackEaveLf = isFlatRoof || isHipRoof ? round2(2 * (widthFt + depthFt)) : roofTypeStr === 'shed' ? round2(widthFt) : round2(2 * widthFt)
     const fallbackRakeLf = isFlatRoof || isHipRoof ? 0 : round2(2 * depthFt * pitchMultiplierFromDeg(pitchDeg))
+    const shortSideFt = Math.min(widthFt, depthFt)
+    const longSideFt = Math.max(widthFt, depthFt)
     const fallbackRidgeLf = isFlatRoof || roofTypeStr === 'shed' || roofTypeStr === 'conical'
       ? 0
       : isHipRoof
-        ? round2(Math.max(0, widthFt - depthFt))
+        ? round2(longSideFt - shortSideFt)
         : round2(widthFt)
     const fallbackHipLf = isHipRoof
-      ? round2(4 * Math.hypot((depthFt / 2) * Math.SQRT2, (depthFt / 2) * (rise / 12)))
+      ? round2(4 * Math.hypot((shortSideFt / 2) * Math.SQRT2, (shortSideFt / 2) * (rise / 12)))
       : 0
     const fallbackRidgeHipLf = round2(fallbackRidgeLf + fallbackHipLf)
 
@@ -999,6 +1003,7 @@ export function buildSurfacesSchedule(
           perimeterLf: anatomy.totalExteriorPerimeterLf,
           openingCount: anatomy.walls.filter((w) => w.isExterior).reduce((s, w) => s + w.openingCount, 0),
           exteriorBoxCount: anatomy.crossTrade.exteriorElectricalBoxCount,
+          vaporBarrier,
           laborRateUsd,
           customRecipes,
         }),
@@ -1026,7 +1031,6 @@ export function buildSurfacesSchedule(
           netAreaSqft: rimJoistSqft,
           insulationKind: 'spray-foam-closed-cell',
           thicknessIn: 2,
-          vaporBarrier,
           laborRateUsd,
           customRecipes,
         }),
@@ -1058,26 +1062,46 @@ export function buildSurfacesSchedule(
           ? String(ceilNode.ceilingSystem)
           : `${String(ceilNode.ceilingDrywallBoard ?? 'standard-1/2')} + ${String(ceilNode.ceilingPaintFinish ?? 'flat')} paint`
         : 'Standard'
-      const wallNode =
-        all.find(
-          (n) =>
-            n.type === 'surfaces:wall-finish' &&
-            n.side !== 'exterior' &&
-            (!r.levelId || n.parentId === r.levelId) &&
-            String(n.roomName ?? '').toLowerCase() === rNameLower,
-        ) ??
-        all.find(
-          (n) =>
-            n.type === 'surfaces:wall-finish' &&
-            n.side !== 'exterior' &&
-            String(n.roomName ?? '').toLowerCase() === rNameLower,
-        )
-      const drywallSpec = wallNode
-        ? `${String(wallNode.drywallBoard ?? 'standard-1/2')} (L${String(wallNode.drywallFinishLevel ?? 4)})`
-        : '1/2" standard (L4)'
-      const paintSpec = wallNode
-        ? `${String(wallNode.paintType ?? 'interior-latex')} · ${String(wallNode.paintFinish ?? 'eggshell')}`
-        : 'interior-latex · eggshell'
+      const roomWallsLevel = all.filter(
+        (n) =>
+          n.type === 'surfaces:wall-finish' &&
+          n.side !== 'exterior' &&
+          (!r.levelId || n.parentId === r.levelId) &&
+          String(n.roomName ?? '').toLowerCase() === rNameLower,
+      )
+      const roomWalls =
+        roomWallsLevel.length > 0
+          ? roomWallsLevel
+          : all.filter(
+              (n) =>
+                n.type === 'surfaces:wall-finish' &&
+                n.side !== 'exterior' &&
+                String(n.roomName ?? '').toLowerCase() === rNameLower,
+            )
+      const drywallWall = roomWalls.find((n) => String(n.jobDomain ?? 'drywall') === 'drywall')
+      const specialtyWall = drywallWall ? undefined : roomWalls[0]
+      const drywallSpec = drywallWall
+        ? `${String(drywallWall.drywallBoard ?? 'standard-1/2')} (L${String(drywallWall.drywallFinishLevel ?? 4)})`
+        : specialtyWall
+          ? (() => {
+              const d = String(specialtyWall.jobDomain ?? 'drywall')
+              if (d === 'wall-paneling') return `Paneling: ${String(specialtyWall.panelingKind ?? 'shiplap-mdf')}`
+              if (d === 'plaster') return `Plaster: ${String(specialtyWall.plasterKind ?? 'venetian-lime-plaster')}`
+              if (d === 'tiling') return `Wall Tile: ${String(specialtyWall.tileMaterial ?? 'ceramic')}`
+              if (d === 'stone-veneer') return `Veneer: ${String(specialtyWall.stoneVeneerKind ?? 'manufactured-stone-veneer')}`
+              if (d === 'trim') return `Trim: ${String(specialtyWall.trimPackage ?? 'craftsman-square')}`
+              return 'Existing Substrate'
+            })()
+          : '1/2" standard (L4)'
+      const paintWall = roomWalls.find((n) => {
+        const d = String(n.jobDomain ?? 'drywall')
+        return d === 'paint' || (d === 'drywall' && n.includePaint !== false)
+      })
+      const paintSpec = paintWall
+        ? `${String(paintWall.paintType ?? 'interior-latex')} · ${String(paintWall.paintFinish ?? 'eggshell')}`
+        : roomWalls.length > 0
+          ? 'None'
+          : 'interior-latex · eggshell'
 
       return {
         roomId: r.id,

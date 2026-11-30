@@ -182,7 +182,7 @@ export const DRYWALL_SCREWS_PER_SHEET: Readonly<Record<'16oc' | '24oc', number>>
 
 /**
  * GA-214 Drywall Finish Level multipliers for joint compound & finish labor.
- * Baseline 1.0 = Level 4 (3 coats: tape + fill + finish, Rough-In BoardWise standard 1.8 lbs/sqft).
+ * Baseline 1.0 = Level 4 (3 coats: tape + fill + finish, USG Sheetrock standard 0.16 lbs/sqft ≈ 385 sqft per 61.7 lb bucket).
  */
 export const GA214_FINISH_SPECS: Readonly<
   Record<

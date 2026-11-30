@@ -1,5 +1,5 @@
 /**
- * Export all 45 clean-room MIT procedural Surfaces 3D CAD models to binary `.glb` files in `assets/cad/`.
+ * Export all 60 clean-room MIT procedural Surfaces 3D CAD models to binary `.glb` files in `assets/cad/`.
  */
 import fs from 'node:fs'
 import path from 'node:path'

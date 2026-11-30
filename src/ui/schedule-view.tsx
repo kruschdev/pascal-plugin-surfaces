@@ -23,6 +23,7 @@ import {
 } from '../surfaces/recipes'
 import { buildSurfacesSchedule } from '../surfaces/schedule'
 import {
+  type ClimateZone,
   DOMAIN_LABELS,
   type SceneNodeLike,
   type SurfaceDomain,
@@ -59,6 +60,9 @@ const DRIVERS: readonly MaterialDriver[] = [
   'wall-flashing-lf',
   'roof-penetration-count',
   'eave-bay-count',
+  'exterior-box-count',
+  'overhang-edge-lf',
+  'parent-rule-qty',
   'fixed',
 ]
 
@@ -93,19 +97,28 @@ export default function SurfacesScheduleView() {
   const [sandboxOpenings, setSandboxOpenings] = useState(4)
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>('drywall:standard-interior')
 
-  // Custom recipe builder state
+  // Custom recipe builder state (each draft rule carries a stable `_rowKey` so editing `rule.id` never drops focus)
+  type DraftRuleRow = MaterialRule & { readonly _rowKey: string }
   const [newRecipeId, setNewRecipeId] = useState('custom:my-job')
   const [newRecipeLabel, setNewRecipeLabel] = useState('Custom Architectural Surface Job')
   const [newRecipeDomain, setNewRecipeDomain] = useState<SurfaceDomain>('paint')
   const [newRecipeWaste, setNewRecipeWaste] = useState(10)
-  const [draftRules, setDraftRules] = useState<MaterialRule[]>([
-    { id: 'primary', skuId: 'pt-limewash', role: 'primary', driver: 'net-area-sqft', factor: 1, applyWaste: true },
+  const [nextRowSeq, setNextRowSeq] = useState(2)
+  const [draftRules, setDraftRules] = useState<DraftRuleRow[]>([
+    { _rowKey: 'row_1', id: 'primary', skuId: 'pt-limewash', role: 'primary', driver: 'net-area-sqft', factor: 1, applyWaste: true },
   ])
   const [recipeStatus, setRecipeStatus] = useState<string | null>(null)
 
-  const schedule = useMemo(() => buildSurfacesSchedule(record, { climateZone }), [record, climateZone])
-  const bom = useMemo(() => buildSurfacesBom(record, { climateZone, schedule }), [record, climateZone, schedule])
-  const audit = useMemo(() => auditSceneSurfaces(record, { climateZone }), [record, climateZone])
+  const sceneAssembly = useMemo(
+    () => Object.values(record).find((n) => n.type === 'surfaces:assembly' && n.visible !== false),
+    [record],
+  )
+  const effectiveClimateZone: ClimateZone =
+    (sceneAssembly?.climateZone as ClimateZone | undefined) ?? climateZone
+
+  const schedule = useMemo(() => buildSurfacesSchedule(record, { climateZone: effectiveClimateZone }), [record, effectiveClimateZone])
+  const bom = useMemo(() => buildSurfacesBom(record, { climateZone: effectiveClimateZone, schedule }), [record, effectiveClimateZone, schedule])
+  const audit = useMemo(() => auditSceneSurfaces(record, { climateZone: effectiveClimateZone }), [record, effectiveClimateZone])
   const allSkus = useMemo(() => listMaterialSkus(), [])
 
   const recipes = useMemo(() => {
@@ -162,7 +175,7 @@ export default function SurfacesScheduleView() {
   const saveCustomRecipe = () => {
     const cleanId = newRecipeId.trim()
     if (!cleanId || draftRules.length === 0) return
-    const sanitizedRules: MaterialRule[] = draftRules.map((r, idx) => ({
+    const sanitizedRules: MaterialRule[] = draftRules.map(({ _rowKey: _ignored, ...r }, idx) => ({
       ...r,
       id: r.id.trim() || `mat_${idx + 1}`,
       factor: typeof r.factor === 'number' && Number.isFinite(r.factor) && r.factor > 0 ? r.factor : 1,
@@ -343,7 +356,7 @@ export default function SurfacesScheduleView() {
               <input type="number" value={newRecipeWaste} onChange={(e) => setNewRecipeWaste(Number(e.target.value) || 0)} title="Waste %" style={inputStyle} />
             </div>
             {draftRules.map((rule, idx) => (
-              <div key={`${rule.id}-${idx}`} style={{ display: 'grid', gridTemplateColumns: '100px 1.6fr 1fr 70px 60px', gap: 6 }}>
+              <div key={rule._rowKey} style={{ display: 'grid', gridTemplateColumns: '100px 1.6fr 1fr 70px 60px', gap: 6 }}>
                 <input
                   value={rule.id}
                   onChange={(e) => setDraftRules((rs) => rs.map((r, i) => (i === idx ? { ...r, id: e.target.value } : r)))}
@@ -384,12 +397,14 @@ export default function SurfacesScheduleView() {
             <div style={{ display: 'flex', gap: 6 }}>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const seq = nextRowSeq
+                  setNextRowSeq((n) => n + 1)
                   setDraftRules((rs) => [
                     ...rs,
-                    { id: `mat_${rs.length + 1}`, skuId: allSkus[0]?.id ?? 'pt-primer-pva', role: 'consumable' as MaterialRole, driver: 'net-area-sqft', factor: 1, applyWaste: false },
+                    { _rowKey: `row_${seq}`, id: `mat_${rs.length + 1}`, skuId: allSkus[0]?.id ?? 'pt-primer-pva', role: 'consumable' as MaterialRole, driver: 'net-area-sqft', factor: 1, applyWaste: false },
                   ])
-                }
+                }}
                 style={{ ...inputStyle, cursor: 'pointer' }}
               >
                 + Add Material Rule

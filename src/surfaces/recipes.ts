@@ -74,6 +74,7 @@ export type MaterialRuleCondition = {
   readonly substrateConcrete?: boolean
   readonly isTwoCmSlab?: boolean
   readonly hasCrawlspace?: boolean
+  readonly needsVaporBarrier?: boolean
   readonly needsSealer?: boolean
   readonly hasTexture?: boolean
 }
@@ -182,6 +183,7 @@ export type JobEvaluationContext = {
   readonly substrateConcrete?: boolean
   readonly isTwoCmSlab?: boolean
   readonly hasCrawlspace?: boolean
+  readonly needsVaporBarrier?: boolean
   readonly needsSealer?: boolean
   readonly hasTexture?: boolean
   readonly priceMultiplier?: number
@@ -236,6 +238,7 @@ function conditionMatches(when: MaterialRuleCondition | undefined, ctx: JobEvalu
   if (when.substrateConcrete !== undefined && Boolean(ctx.substrateConcrete) !== when.substrateConcrete) return false
   if (when.isTwoCmSlab !== undefined && Boolean(ctx.isTwoCmSlab) !== when.isTwoCmSlab) return false
   if (when.hasCrawlspace !== undefined && Boolean(ctx.hasCrawlspace) !== when.hasCrawlspace) return false
+  if (when.needsVaporBarrier !== undefined && Boolean(ctx.needsVaporBarrier) !== when.needsVaporBarrier) return false
   if (when.needsSealer !== undefined && Boolean(ctx.needsSealer) !== when.needsSealer) return false
   if (when.hasTexture !== undefined && Boolean(ctx.hasTexture) !== when.hasTexture) return false
   return true
@@ -312,7 +315,10 @@ export function evaluateSurfaceJob(params: {
 }): EvaluatedSurfaceJob {
   const { recipe, metrics, override, customSkus } = params
   const ctx: JobEvaluationContext = params.ctx ?? {}
-  const laborRateUsd = ctx.laborRateUsd ?? 65
+  const laborRateUsd =
+    typeof ctx.laborRateUsd === 'number' && Number.isFinite(ctx.laborRateUsd)
+      ? Math.max(0, ctx.laborRateUsd)
+      : 65
   const baseWastePct = override?.wastePct ?? recipe.defaultWastePct
   const patchByRule = new Map<string, MaterialRulePatch>()
   for (const patch of override?.rulePatches ?? []) {
@@ -574,6 +580,7 @@ const BUILTIN_RECIPE_LIST: readonly SurfaceJobRecipe[] = [
       { id: 'caulk', skuId: 'dw-acoustic-sealant', role: 'sealer', driver: 'perimeter-lf', factor: 2, coverageOverride: 30 },
       { id: 'foam-cans', skuId: 'ins-foam-can', role: 'sealer', driver: 'opening-count', factor: 2, coverageOverride: 15, minQuantity: 2 },
       { id: 'box-gaskets', skuId: 'ins-box-gasket', role: 'sealer', driver: 'exterior-box-count' },
+      { id: 'vapor-barrier', skuId: 'ins-vapor-poly-6mil', role: 'waterproofing', driver: 'net-area-sqft', applyWaste: true, when: { needsVaporBarrier: true } },
     ],
   },
   {
@@ -786,9 +793,11 @@ const BUILTIN_RECIPE_LIST: readonly SurfaceJobRecipe[] = [
     ],
     rules: [
       { id: 'bricks', skuId: 'sv-clay-brick', role: 'primary', driver: 'net-area-sqft', factor: 7, applyWaste: true },
+      { id: 'grade-d-wrb', skuId: 'sv-grade-d-paper', role: 'wrb', driver: 'net-area-sqft', applyWaste: true, when: { substrateWood: true } },
       { id: 'mortar', skuId: 'sv-mortar-80lb', role: 'adhesive', driver: 'net-area-sqft', factor: 0.047, coverageOverride: 1 },
       { id: 'weep-vents', skuId: 'sv-weep-vent', role: 'flashing', driver: 'perimeter-lf' },
       { id: 'flashing', skuId: 'sd-z-flashing-10ft', role: 'flashing', driver: 'perimeter-lf' },
+      { id: 'sealer', skuId: 'sv-stone-sealer', role: 'sealer', driver: 'net-area-sqft', when: { needsSealer: true } },
     ],
   },
 
@@ -852,6 +861,7 @@ const BUILTIN_RECIPE_LIST: readonly SurfaceJobRecipe[] = [
       { id: 'flooring', skuId: 'fl-hardwood-box', role: 'primary', driver: 'net-area-sqft', applyWaste: true, scaleBy: 'pattern-waste' },
       { id: 'cleats', skuId: 'fl-cleats-box', role: 'fastener', driver: 'net-area-sqft', factor: 3, when: { installMethods: ['nail-down'] }, formulaNote: '3 cleats/sqft (500/box)' },
       { id: 'adhesive', skuId: 'fl-adhesive-gal', role: 'adhesive', driver: 'net-area-sqft', rounding: 'tenth', when: { installMethods: ['glue-down'] } },
+      { id: 'thinset', skuId: 'tl-thinset-50lb', role: 'adhesive', driver: 'net-area-sqft', applyWaste: true, when: { installMethods: ['thinset'] }, formulaNote: 'Polymer-modified thinset mortar for natural stone flooring' },
       { id: 'underlayment', skuId: 'fl-underlay-foam', role: 'underlayment', driver: 'net-area-sqft', when: { installMethods: ['float', 'click-lock'] } },
       { id: 'vapor-barrier', skuId: 'ins-vapor-poly-6mil', role: 'waterproofing', driver: 'net-area-sqft', when: { substrateConcrete: true } },
       { id: 'leveler', skuId: 'fl-leveler-bag', role: 'substrate', driver: 'net-area-sqft', when: { needsLeveling: true } },

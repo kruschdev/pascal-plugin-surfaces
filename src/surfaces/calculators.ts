@@ -331,7 +331,8 @@ export function calcInsulationJob(input: InsulationJobInput): EvaluatedSurfaceJo
     },
     ctx: {
       thicknessIn: input.thicknessIn ?? (kind === 'spray-foam-open-cell' ? 3.5 : 2),
-      hasCrawlspace: input.hasCrawlspace ?? input.vaporBarrier === 'poly-6mil',
+      hasCrawlspace: Boolean(input.hasCrawlspace),
+      needsVaporBarrier: input.vaporBarrier === 'poly-6mil' && kind !== 'spray-foam-closed-cell',
       laborRateUsd: input.laborRateUsd,
     },
     override: mergeOverride(patches, input.override, input.wastePct),
@@ -394,6 +395,9 @@ export function calcSheathingJob(input: SheathingJobInput): EvaluatedSurfaceJob 
   ) {
     patches.push({ ruleId: 'wrb', disabled: true })
     patches.push({ ruleId: 'cap-nails', disabled: true })
+    if (!isZip && (input.wrbKind === 'none' || input.wrbKind === 'grade-d-2layer')) {
+      patches.push({ ruleId: 'seam-tape', disabled: true })
+    }
   }
 
   const evaluated = evaluateSurfaceJob({
@@ -449,6 +453,7 @@ export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {
       veneerKind: 'clay-brick-veneer',
       perimeterLf: input.perimeterLf,
       cornerCount: input.cornerCount,
+      includeGradeDWrb: false,
       wastePct: input.wastePct,
       laborRateUsd: input.laborRateUsd,
       override: input.override,
@@ -494,6 +499,7 @@ export type StoneVeneerJobInput = SharedCalcOptions & {
   readonly perimeterLf?: number
   readonly cornerCount?: number
   readonly substrateWood?: boolean
+  readonly includeGradeDWrb?: boolean
   readonly includeWeepScreed?: boolean
   readonly needsSealer?: boolean
   readonly wastePct?: number
@@ -521,6 +527,9 @@ export function calcStoneVeneerJob(input: StoneVeneerJobInput): EvaluatedSurface
   if (input.includeWeepScreed === false) {
     patches.push({ ruleId: 'weep-screed', disabled: true })
     patches.push({ ruleId: 'weep-vents', disabled: true })
+  }
+  if (input.includeGradeDWrb === false) {
+    patches.push({ ruleId: 'grade-d-wrb', disabled: true })
   }
 
   return evaluateSurfaceJob({
@@ -649,6 +658,7 @@ export type FlooringJobInput = SharedCalcOptions & {
   readonly needsLeveling?: boolean
   readonly substrateConcrete?: boolean
   readonly includeVaporBarrier?: boolean
+  readonly includeBaseboard?: boolean
   readonly wastePct?: number
 }
 
@@ -684,6 +694,8 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
     if (kind === 'epoxy-garage-floor' || kind === 'polished-concrete') {
       patches.push({ ruleId: 'baseboard', disabled: true })
       patches.push({ ruleId: 'transitions', disabled: true })
+    } else if (input.includeBaseboard === false) {
+      patches.push({ ruleId: 'baseboard', disabled: true })
     }
     if (input.includeVaporBarrier === false) {
       patches.push({ ruleId: 'vapor-barrier', disabled: true })

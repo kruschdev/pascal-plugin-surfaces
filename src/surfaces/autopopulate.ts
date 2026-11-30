@@ -66,6 +66,17 @@ export type SurfacesAutoPopulatePlan = {
   }
 }
 
+function kitchenSlabDisplayLabel(slabKind: StoneSlabKind): string {
+  if (slabKind.startsWith('marble-')) return 'Marble'
+  if (slabKind.startsWith('granite-')) return 'Granite'
+  if (slabKind === 'quartz-engineered') return 'Quartz'
+  if (slabKind === 'quartzite-natural') return 'Quartzite'
+  if (slabKind === 'soapstone') return 'Soapstone'
+  if (slabKind === 'butcher-block') return 'Butcher Block'
+  if (slabKind === 'concrete-architectural') return 'Concrete'
+  return 'Sintered Porcelain'
+}
+
 function defaultWallInsulationForZone(climateZone: ClimateZone, studDepth: '2x4' | '2x6'): InsulationKind {
   const spec = CLIMATE_ZONE_SPECS[climateZone]
   if (studDepth === '2x4') return spec.ieccWallR >= 15 ? 'rockwool-thermal-r15' : 'fiberglass-batt-r13'
@@ -150,48 +161,50 @@ export function planSurfacesAutoPopulate(
     )
     const levelRoofs = anatomy.roofPlanes.filter((rp) => rp.levelId === lvlId || (rp.levelId === null && lvlId === topLevelId))
 
-    // 1. Per-level `surfaces:assembly` orchestrator node
-    const asmId = nextId('srfasm')
-    create.push({
-      parentId: lvlId,
-      node: {
-        object: 'node',
-        id: asmId,
-        type: 'surfaces:assembly',
-        name: 'Building Surface & Insulation Package',
+    // 1. Whole-building `surfaces:assembly` orchestrator node (placed once on primary target level to prevent stacked multi-story duplicates)
+    if (lvlId === targetLevels[0]) {
+      const asmId = nextId('srfasm')
+      create.push({
         parentId: lvlId,
-        visible: true,
-        metadata: {},
-        position: [0, 0, 0],
-        rotation: 0,
-        climateZone,
-        drywallFinishLevel: finishLevel,
-        paintTier,
-        exteriorSheathing,
-        exteriorSiding,
-        roofMaterial,
-        wallInsulationKind: wallInsul,
-        atticInsulationKind: atticInsul,
-        includeInsulation,
-        includeAirSealing: includeInsulation,
-        vaporBarrier: zoneSpec.vaporRetarderWarmSide ? 'kraft-faced' : 'none',
-        visibleLayers: {
-          sheathing: true,
-          wrb: true,
-          insulation: true,
-          siding: true,
-          stoneVeneer: true,
-          drywall: true,
-          paint: true,
-          flooring: true,
-          tiling: true,
-          roofing: true,
-          countertops: true,
+        node: {
+          object: 'node',
+          id: asmId,
+          type: 'surfaces:assembly',
+          name: 'Building Surface & Insulation Package',
+          parentId: lvlId,
+          visible: true,
+          metadata: {},
+          position: [0, 0, 0],
+          rotation: 0,
+          climateZone,
+          drywallFinishLevel: finishLevel,
+          paintTier,
+          exteriorSheathing,
+          exteriorSiding,
+          roofMaterial,
+          wallInsulationKind: wallInsul,
+          atticInsulationKind: atticInsul,
+          includeInsulation,
+          includeAirSealing: includeInsulation,
+          vaporBarrier: zoneSpec.vaporRetarderWarmSide ? 'kraft-faced' : 'none',
+          visibleLayers: {
+            sheathing: true,
+            wrb: true,
+            insulation: true,
+            siding: true,
+            stoneVeneer: true,
+            drywall: true,
+            paint: true,
+            flooring: true,
+            tiling: true,
+            roofing: true,
+            countertops: true,
+          },
+          customRecipes: {},
         },
-        customRecipes: {},
-      },
-    })
-    assemblies += 1
+      })
+      assemblies += 1
+    }
 
     // 2. Wall Finishes (Exterior Envelope + Interior Drywall/Paint + Front Stone Veneer Accent)
     const extWalls = levelWalls.filter((w) => w.isExterior)
@@ -395,7 +408,7 @@ export function planSurfacesAutoPopulate(
             object: 'node',
             id: nextId('srfsl'),
             type: 'surfaces:counter-slab',
-            name: isKitchen ? `${room.name} ${slabKind.includes('marble') ? 'Marble' : 'Granite'} Countertop` : `${room.name} Marble Vanity Top`,
+            name: isKitchen ? `${room.name} ${kitchenSlabDisplayLabel(slabKind)} Countertop` : `${room.name} Marble Vanity Top`,
             parentId: lvlId,
             visible: true,
             metadata: {},
