@@ -13,6 +13,7 @@ import type { MaterialSku } from './catalog'
 import {
   BUILTIN_SURFACE_RECIPES,
   type EvaluatedSurfaceJob,
+  type MaterialRule,
   type MaterialRulePatch,
   type RecipeOverride,
   type SurfaceJobRecipe,
@@ -997,31 +998,49 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
       : zoneSpec.requiresIceShield || (input.valleyLf ?? 0) > 0
 
   const mergedRoofOverride = mergeOverride(patches, input.override, input.wastePct)
-  const finalRoofOverride: RecipeOverride = injectMetalIceShield
-    ? {
-        ...mergedRoofOverride,
-        extraRules: [
-          ...(mergedRoofOverride.extraRules ?? []),
-          {
-            id: 'ice-shield-eave',
-            skuId: 'rf-ice-shield',
-            role: 'waterproofing',
-            driver: 'eave-lf',
-            factor: 3,
-            when: { requiresIceShield: true },
-            formulaNote: 'eave LF × 3 ft strip / 200 sqft roll (IRC R905.1.2)',
-          },
-          {
-            id: 'ice-shield-valley',
-            skuId: 'rf-ice-shield',
-            role: 'waterproofing',
-            driver: 'valley-lf',
-            factor: 3,
-            formulaNote: 'valley LF × 3 ft strip / 200 sqft roll',
-          },
-        ],
-      }
-    : mergedRoofOverride
+  const existingRuleIds = new Set<string>([
+    ...recipe.rules.map((r) => r.id),
+    ...(mergedRoofOverride.extraRules ?? []).map((r) => r.id),
+  ])
+  const disabledPatchIds = new Set<string>(
+    (mergedRoofOverride.rulePatches ?? []).filter((p) => p.disabled).map((p) => p.ruleId),
+  )
+  const injectedMetalIceRules: MaterialRule[] = injectMetalIceShield
+    ? [
+        ...(!existingRuleIds.has('ice-shield-eave') && !disabledPatchIds.has('ice-shield-eave')
+          ? [
+              {
+                id: 'ice-shield-eave',
+                skuId: 'rf-ice-shield',
+                role: 'waterproofing' as const,
+                driver: 'eave-lf' as const,
+                factor: 3,
+                when: { requiresIceShield: true },
+                formulaNote: 'eave LF × 3 ft strip / 200 sqft roll (IRC R905.1.2)',
+              },
+            ]
+          : []),
+        ...(!existingRuleIds.has('ice-shield-valley') && !disabledPatchIds.has('ice-shield-valley')
+          ? [
+              {
+                id: 'ice-shield-valley',
+                skuId: 'rf-ice-shield',
+                role: 'waterproofing' as const,
+                driver: 'valley-lf' as const,
+                factor: 3,
+                formulaNote: 'valley LF × 3 ft strip / 200 sqft roll',
+              },
+            ]
+          : []),
+      ]
+    : []
+  const finalRoofOverride: RecipeOverride =
+    injectedMetalIceRules.length > 0
+      ? {
+          ...mergedRoofOverride,
+          extraRules: [...(mergedRoofOverride.extraRules ?? []), ...injectedMetalIceRules],
+        }
+      : mergedRoofOverride
 
   const evaluated = evaluateSurfaceJob({
     recipe,

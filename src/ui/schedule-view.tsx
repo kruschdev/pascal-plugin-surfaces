@@ -193,16 +193,23 @@ export default function SurfacesScheduleView() {
       return candidate
     })
     const sanitizedRules: MaterialRule[] = draftRules.map(({ _rowKey: _ignored, ...r }, idx) => {
-      const priorIds = new Set(resolvedIds.slice(0, idx))
       const rawParent = r.driver === 'parent-rule-qty' ? r.parentRuleId?.trim() : undefined
-      const validParent = rawParent && priorIds.has(rawParent) ? rawParent : undefined
+      const parentIdx = rawParent
+        ? draftRules.findIndex((cand, j) => j < idx && (cand.id.trim() || `mat_${j + 1}`) === rawParent)
+        : -1
+      const validParent = parentIdx >= 0 ? resolvedIds[parentIdx] : undefined
       return {
         ...r,
         id: resolvedIds[idx]!,
         parentRuleId: validParent,
-        factor: typeof r.factor === 'number' && Number.isFinite(r.factor) && r.factor > 0 ? r.factor : 1,
+        factor: typeof r.factor === 'number' && Number.isFinite(r.factor) && r.factor >= 0 ? r.factor : 1,
       }
     })
+    const missingParent = sanitizedRules.find((r) => r.driver === 'parent-rule-qty' && !r.parentRuleId)
+    if (missingParent) {
+      setRecipeStatus(`Select a prior parent rule for "${missingParent.id}" before saving.`)
+      return
+    }
     try {
       const outcome = surfacesAgentOperations.surfaces_define_recipe(
         nodes,

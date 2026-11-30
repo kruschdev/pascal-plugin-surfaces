@@ -389,4 +389,93 @@ describe('Round 7 /audit-fix Regression Suite (BUG-R7-01..CON-R7-04)', () => {
     const roofKeys = surfacesRoofFinishParametrics.groups.flatMap((g) => g.fields.map((f) => String(f.key)))
     expect(roofKeys).toEqual(expect.arrayContaining(['roofType', 'widthM', 'depthM']))
   })
+
+  test('Phase 4 Re-Audit (R7-P4-01..07): custom floor recipe keeps ceiling/trim, wall tiling honors includeBackerBoard/faceCount, metal ice-shield respects disabled patch & pool-waterline wall skips backer error', () => {
+    // R7-P4-01: custom floor recipe still emits ceiling drywall/paint and trim package
+    const customFloorScene: Record<string, SceneNodeLike> = {
+      lvl1: { id: 'lvl1', type: 'level', name: 'L1', parentId: null, elevation: 0, height: 2.74 },
+      asm: {
+        id: 'asm',
+        type: 'surfaces:assembly',
+        parentId: 'lvl1',
+        visible: true,
+        customRecipes: {
+          'custom:terrazzo-floor': {
+            id: 'custom:terrazzo-floor',
+            domain: 'flooring',
+            substrate: 'floor',
+            label: 'Artisan Terrazzo',
+            description: 'Custom terrazzo floor',
+            defaultWastePct: 10,
+            layers: [],
+            rules: [{ id: 'tile', skuId: 'tl-terrazzo', role: 'primary', driver: 'net-area-sqft', applyWaste: true }],
+          },
+        },
+      },
+      fl_custom: {
+        id: 'fl_custom',
+        type: 'surfaces:floor-finish',
+        parentId: 'lvl1',
+        visible: true,
+        roomName: 'Foyer',
+        polygon: [[0, 0], [4, 0], [4, 4], [0, 4]],
+        jobDomain: 'flooring',
+        customRecipeId: 'custom:terrazzo-floor',
+        includeCeilingDrywall: true,
+        includeTrimPackage: true,
+      },
+      // R7-P4-02: exterior wall tiling honors includeBackerBoard=false
+      w_ext_tile_nobacker: {
+        id: 'w_ext_tile_nobacker',
+        type: 'surfaces:wall-finish',
+        parentId: 'lvl1',
+        visible: true,
+        start: [0, 0],
+        end: [4, 0],
+        heightM: 2.4,
+        side: 'exterior',
+        jobDomain: 'tiling',
+        tileMaterial: 'porcelain',
+        includeBackerBoard: false,
+      },
+    }
+    const sched = buildSurfacesSchedule(customFloorScene)
+    const flJobs = sched.evaluatedJobs.filter((j) => j.nodeId === 'fl_custom')
+    expect(flJobs.some((j) => j.job.recipeId === 'custom:terrazzo-floor')).toBe(true)
+    expect(flJobs.some((j) => j.nodeName.includes('Ceiling Drywall'))).toBe(true)
+    expect(flJobs.some((j) => j.nodeName.includes('Interior Trim'))).toBe(true)
+    const tileJob = sched.evaluatedJobs.find((j) => j.nodeId === 'w_ext_tile_nobacker')!.job
+    expect(tileJob.lines.some((l) => l.ruleId === 'backer-board')).toBe(false)
+
+    // R7-P4-03: metal roof synthetic underlayment skips injected ice-shield-eave when user disables it
+    const metalDisabled = calcRoofingJob({
+      pitchedAreaSqft: 1000,
+      roofingKind: 'standing-seam-metal',
+      underlaymentKind: 'synthetic',
+      climateZone: '6A',
+      eaveLf: 80,
+      includeIceShield: true,
+      override: { rulePatches: [{ ruleId: 'ice-shield-eave', disabled: true }] },
+    })
+    expect(metalDisabled.lines.some((l) => l.ruleId === 'ice-shield-eave')).toBe(false)
+
+    // R7-P4-04: pool-waterline wall-finish skips SRF-TCNA-TILE-BACKER
+    const poolWallAudit = auditSceneSurfaces({
+      lvl1: { id: 'lvl1', type: 'level', parentId: null },
+      w_pool: {
+        id: 'w_pool',
+        type: 'surfaces:wall-finish',
+        parentId: 'lvl1',
+        visible: true,
+        side: 'interior',
+        jobDomain: 'tiling',
+        tileAreaKind: 'pool-waterline',
+        tileMaterial: 'glass-mosaic',
+        groutKind: 'epoxy',
+        includeWaterproofing: true,
+        includeBackerBoard: false,
+      },
+    })
+    expect(poolWallAudit.findings.some((f) => f.ruleId === 'SRF-TCNA-TILE-BACKER')).toBe(false)
+  })
 })

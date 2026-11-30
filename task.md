@@ -161,3 +161,12 @@
 - [x] **CON-R7-02**: Expose missing Inspector fields in `parametrics.ts`, wire `includeWeepScreed` into `buildWallSurfaceCad`, and align fallback defaults — `src/nodes/parametrics.ts`, `src/nodes/wall-finish.ts`, `src/cad/surfaces-geometry.ts`
 - [x] **CON-R7-03**: Clarify `surfaces_apply_floor_finish` description + default `tilePattern`; use subscribed `updateNodes` in `surfaces-panel.tsx`; sync `activeTab` in `SurfacesChatCard` — `src/agent-tools.ts`, `src/ui/surfaces-panel.tsx`, `src/ui/chat-card.tsx`
 - [x] **CON-R7-04**: Remove stale `WeakMap-memoized` comment and align fallback defaults in `schedule.ts` — `src/surfaces/schedule.ts`
+
+### 🟢 Round 7 Phase 4 Carbon Clean-Pass Re-Audit Fixes (7/7 Resolved)
+- [x] **R7-P4-01**: Kept ceiling registration, ceiling drywall/paint, and `includeTrimPackage` reachable when a room `surfaces:floor-finish` binds `customRecipeId` (`schedule.ts`)
+- [x] **R7-P4-02**: Scaled wall `domain === 'tiling'` by `faceCount` and forwarded `pattern`, `substrateWood`, and `includeBackerBoard` (`schedule.ts`)
+- [x] **R7-P4-03**: Guarded metal-roof `ice-shield-eave`/`ice-shield-valley` injection against duplicate custom rules and user `disabled: true` patches (`calculators.ts`)
+- [x] **R7-P4-04**: Excluded `pool-waterline` from `surfaces:wall-finish` `SRF-TCNA-TILE-BACKER` matching `surfaces:floor-finish` (`audit.ts`)
+- [x] **R7-P4-05**: Preserved unparented-room (`!r.levelId`) name fallback while blocking cross-level leaks on multi-story buildings (`schedule.ts`)
+- [x] **R7-P4-06**: Resolved `parentRuleId` against exact prior rule index, allowed `factor >= 0`, and blocked saving dangling `parent-rule-qty` rules in `SurfacesScheduleView` (`src/ui/schedule-view.tsx`)
+- [x] **R7-P4-07**: Guarded empty-string `hostWall?.levelId`/`hostRoof?.levelId` fallback in `agent-operations.ts` and simplified `plankIdx = 0` in `materials.ts`

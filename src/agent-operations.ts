@@ -117,7 +117,7 @@ export const surfacesAgentOperations = {
     }
     const levelId = resolveLevelId(
       nodes,
-      (input.levelId as string | undefined) ?? hostWall?.levelId ?? undefined,
+      input.levelId !== undefined ? (input.levelId as string) : (hostWall?.levelId || undefined),
       ctx,
     )
     if (!levelId) refuse('level_not_found', 'No level found in scene to host wall finish.')
@@ -338,7 +338,7 @@ export const surfacesAgentOperations = {
     }
     const levelId = resolveLevelId(
       nodes,
-      (input.levelId as string | undefined) ?? hostRoof?.levelId ?? undefined,
+      input.levelId !== undefined ? (input.levelId as string) : (hostRoof?.levelId || undefined),
       ctx,
     )
     if (!levelId) refuse('level_not_found', 'No level found in scene to host roof finish.')

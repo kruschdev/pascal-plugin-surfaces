@@ -254,7 +254,7 @@ function buildProceduralMaps(
           const uShift = hash2d(row, 17)
           const plankRaw = u + uShift
           const plankPos = plankRaw % 1
-          const plankIdx = Math.floor(plankRaw) % 1
+          const plankIdx = 0
           if (rv < 0.045 || plankPos < 0.015) {
             shade = 0.58
             height = 0.25

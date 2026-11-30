@@ -293,7 +293,7 @@ export function auditSceneSurfaces(
             [n.id],
           )
         }
-        if (WET_TILE_AREAS.has(areaKind) && n.includeBackerBoard === false) {
+        if (WET_TILE_AREAS.has(areaKind) && areaKind !== 'pool-waterline' && n.includeBackerBoard === false) {
           push(
             'SRF-TCNA-TILE-BACKER',
             'error',

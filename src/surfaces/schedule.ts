@@ -335,14 +335,17 @@ export function buildSurfacesSchedule(
           nodeId: n.id,
           nodeName,
           job: calcTilingJob({
-            netAreaSqft: singleFaceNetSqft,
+            netAreaSqft: netSqft,
             tileMaterial: (n.tileMaterial as TileMaterialKind | undefined) ?? 'ceramic',
             tileSize: (n.tileSize as TileSizeKind | undefined) ?? 'subway-3x6',
             areaKind: (n.tileAreaKind as TileAreaKind | undefined) ?? 'accent-wall',
+            pattern: (n.tilePattern as TilePattern | undefined) ?? 'brick-offset',
             groutKind: (n.groutKind as GroutKind | undefined) ?? 'unsanded',
+            substrateWood: n.substrateWood !== false,
+            includeBackerBoard: n.includeBackerBoard !== false,
             includeWaterproofing: Boolean(n.includeWaterproofing),
-            perimeterLf: lengthFt * 2,
-            edgeLf: heightFt * 2,
+            perimeterLf: lengthFt * 2 * faceCount,
+            edgeLf: heightFt * 2 * faceCount,
             laborRateUsd,
             override,
             customRecipes,
@@ -451,8 +454,10 @@ export function buildSurfacesSchedule(
             tileMaterial: (n.tileMaterial as TileMaterialKind | undefined) ?? 'ceramic',
             tileSize: (n.tileSize as TileSizeKind | undefined) ?? 'subway-3x6',
             areaKind: (n.tileAreaKind as TileAreaKind | undefined) ?? 'accent-wall',
+            pattern: (n.tilePattern as TilePattern | undefined) ?? 'brick-offset',
             groutKind: (n.groutKind as GroutKind | undefined) ?? 'unsanded',
             substrateWood: false,
+            includeBackerBoard: n.includeBackerBoard !== false,
             includeWaterproofing: Boolean(n.includeWaterproofing),
             perimeterLf: lengthFt * 2 * faceCount,
             edgeLf: heightFt * 2 * faceCount,
@@ -581,9 +586,11 @@ export function buildSurfacesSchedule(
   const floorByRoomId = new Map<string, SceneNodeLike>()
   const floorByLevelAndName = new Map<string, SceneNodeLike>()
   const floorByRoomName = new Map<string, SceneNodeLike>()
+  const floorByAnyRoomName = new Map<string, SceneNodeLike>()
   const ceilByRoomId = new Map<string, SceneNodeLike>()
   const ceilByLevelAndName = new Map<string, SceneNodeLike>()
   const ceilByRoomName = new Map<string, SceneNodeLike>()
+  const ceilByAnyRoomName = new Map<string, SceneNodeLike>()
   let totalFloorSqft = 0
 
   for (const n of all) {
@@ -611,6 +618,7 @@ export function buildSurfacesSchedule(
       }
       if (typeof n.roomName === 'string') {
         const lower = n.roomName.toLowerCase()
+        floorByAnyRoomName.set(lower, n)
         if (typeof n.parentId === 'string' && n.parentId) {
           floorByLevelAndName.set(`${n.parentId}::${lower}`, n)
         } else {
@@ -621,22 +629,7 @@ export function buildSurfacesSchedule(
     }
 
     const boundFloorRecipeId = typeof n.customRecipeId === 'string' && n.customRecipeId ? n.customRecipeId : null
-    if (boundFloorRecipeId) {
-      const customRec = getSurfaceRecipe(boundFloorRecipeId, customRecipes)
-      if (customRec) {
-        evaluatedJobs.push({
-          nodeId: n.id,
-          nodeName,
-          job: evaluateSurfaceJob({
-            recipe: customRec,
-            metrics: { netAreaSqft: areaSqft, perimeterLf: perimLf, doorCount: 1 },
-            ctx: { laborRateUsd },
-            override,
-          }),
-        })
-        continue
-      }
-    }
+    const customRec = boundFloorRecipeId ? getSurfaceRecipe(boundFloorRecipeId, customRecipes) : undefined
 
     const isActiveCeiling = domain === 'ceiling' || (isRoomFloor && n.includeCeilingDrywall !== false)
     if (isActiveCeiling) {
@@ -647,6 +640,7 @@ export function buildSurfacesSchedule(
       }
       if (typeof n.roomName === 'string') {
         const lower = n.roomName.toLowerCase()
+        if (isDedicated || !ceilByAnyRoomName.has(lower)) ceilByAnyRoomName.set(lower, n)
         if (typeof n.parentId === 'string' && n.parentId) {
           const lk = `${n.parentId}::${lower}`
           if (isDedicated || !ceilByLevelAndName.has(lk)) ceilByLevelAndName.set(lk, n)
@@ -656,7 +650,18 @@ export function buildSurfacesSchedule(
       }
     }
 
-    if (domain === 'decking') {
+    if (customRec) {
+      evaluatedJobs.push({
+        nodeId: n.id,
+        nodeName,
+        job: evaluateSurfaceJob({
+          recipe: customRec,
+          metrics: { netAreaSqft: areaSqft, perimeterLf: perimLf, doorCount: 1 },
+          ctx: { laborRateUsd },
+          override,
+        }),
+      })
+    } else if (domain === 'decking') {
       evaluatedJobs.push({
         nodeId: n.id,
         nodeName,
@@ -712,7 +717,8 @@ export function buildSurfacesSchedule(
     }
 
     const ceilingSys = (n.ceilingSystem as CeilingSystemKind | undefined) ?? 'drywall-flat'
-    const runCeiling = domain === 'ceiling' || (isRoomFloor && n.includeCeilingDrywall !== false)
+    const runCeiling =
+      (domain === 'ceiling' && !customRec) || (isRoomFloor && n.includeCeilingDrywall !== false)
     if (runCeiling) {
       if (ceilingSys !== 'drywall-flat') {
         evaluatedJobs.push({
@@ -1135,7 +1141,8 @@ export function buildSurfacesSchedule(
       const flNode =
         floorByRoomId.get(r.id) ??
         (levelKey ? floorByLevelAndName.get(levelKey) : undefined) ??
-        floorByRoomName.get(rNameLower)
+        floorByRoomName.get(rNameLower) ??
+        (!r.levelId ? floorByAnyRoomName.get(rNameLower) : undefined)
       const flCustomRec =
         flNode && typeof flNode.customRecipeId === 'string' && flNode.customRecipeId
           ? getSurfaceRecipe(flNode.customRecipeId, customRecipes)
@@ -1150,7 +1157,8 @@ export function buildSurfacesSchedule(
       const ceilNode =
         ceilByRoomId.get(r.id) ??
         (levelKey ? ceilByLevelAndName.get(levelKey) : undefined) ??
-        ceilByRoomName.get(rNameLower)
+        ceilByRoomName.get(rNameLower) ??
+        (!r.levelId ? ceilByAnyRoomName.get(rNameLower) : undefined)
       const ceilSpec = ceilNode
         ? ceilNode.ceilingSystem && ceilNode.ceilingSystem !== 'drywall-flat'
           ? String(ceilNode.ceilingSystem)
@@ -1170,7 +1178,7 @@ export function buildSurfacesSchedule(
               (n) =>
                 n.type === 'surfaces:wall-finish' &&
                 n.side !== 'exterior' &&
-                !n.parentId &&
+                (!r.levelId || !n.parentId) &&
                 String(n.roomName ?? '').toLowerCase() === rNameLower,
             )
       const drywallWall = roomWalls.find((n) => String(n.jobDomain ?? 'drywall') === 'drywall')
