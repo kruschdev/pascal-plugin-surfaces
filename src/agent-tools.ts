@@ -39,6 +39,7 @@ const SheathingKind = z.enum([
 const SidingKind = z.enum([
   'fiber-cement-lap', 'vinyl-lap', 'cedar-wood-lap', 'board-and-batten',
   'engineered-wood-smartside', 'stucco-3coat', 'metal-standing-seam-wall', 'brick-veneer',
+  'architectural-concrete',
 ])
 const StoneVeneerKind = z.enum([
   'manufactured-stone-veneer', 'natural-thin-stone-veneer', 'full-bed-natural-stone',

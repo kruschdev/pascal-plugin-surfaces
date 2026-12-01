@@ -384,7 +384,11 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
     container.add(mesh)
 
     // Subtle architectural siding reveal strips or stone veneer base weep screed (split around doors)
-    if (params.jobDomain === 'siding' && params.sidingKind !== 'stucco-3coat') {
+    if (
+      params.jobDomain === 'siding' &&
+      params.sidingKind !== 'stucco-3coat' &&
+      params.sidingKind !== 'architectural-concrete'
+    ) {
       const accentMat = pool.metalFlashing()
       for (const span of computeBaseTrimSpans(lenM, params.openings)) {
         const spanW = span.u1 - span.u0

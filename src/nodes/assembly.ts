@@ -67,6 +67,7 @@ export const SidingKindEnum = z.enum([
   'stucco-3coat',
   'metal-standing-seam-wall',
   'brick-veneer',
+  'architectural-concrete',
 ])
 
 export const RoofingKindEnum = z.enum([

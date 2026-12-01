@@ -430,6 +430,7 @@ export default function SurfacesHostPanel() {
           <option value="stucco-3coat">3-Coat Stucco</option>
           <option value="metal-standing-seam-wall">Standing Seam Metal</option>
           <option value="brick-veneer">Clay Brick Veneer</option>
+          <option value="architectural-concrete">Architectural Poured Concrete</option>
         </select>
       </label>
 

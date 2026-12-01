@@ -55,6 +55,8 @@ export type SurfaceTexturePattern =
   | 'shingle-course'
   | 'clay-barrel'
   | 'stucco-grain'
+  | 'concrete-formwork'
+  | 'concrete-paving'
 
 export type SurfacesMaterialPool = {
   readonly make: (params: {
@@ -386,6 +388,55 @@ function buildProceduralMaps(
           height = 0.65 + grit * 2.5
           break
         }
+        case 'concrete-formwork': {
+          // Architectural smooth board-formed poured concrete panels (4ft x 4ft formwork grid w/ tie cones & reveals)
+          const tau = Math.PI * 2
+          const inSeam = u < 0.028 || v < 0.028 || u > 0.985 || v > 0.985
+          const nearSeam = u < 0.045 || v < 0.045
+          // 2x2 architectural snap-tie cone holes per formwork panel
+          let minTieDist = 1.0
+          for (const tx of [0.25, 0.75]) {
+            for (const ty of [0.25, 0.75]) {
+              const d = Math.hypot(u - tx, v - ty)
+              if (d < minTieDist) minTieDist = d
+            }
+          }
+          if (inSeam) {
+            // Deep recessed shadow formwork reveal groove
+            shade = 0.54
+            height = 0.08
+          } else if (minTieDist < 0.026) {
+            // Recessed circular cone tie-hole
+            shade = 0.58 + (minTieDist / 0.026) * 0.20
+            height = 0.14
+          } else if (minTieDist < 0.036) {
+            // Crisp cone rim highlight
+            shade = 1.04
+            height = 0.88
+          } else {
+            // Subtle architectural poured concrete lift mottle + faint mineral variation
+            const lift = Math.sin(v * tau * 3) * 0.032 + Math.cos(u * tau * 2 + v * tau) * 0.028
+            const cloud = (hash2d(x >> 3, y >> 3) - 0.5) * 0.065
+            const fine = (hash2d(x, y) - 0.5) * 0.045
+            shade = (nearSeam ? 1.03 : 0.96) + lift + cloud + fine
+            height = 0.78 + cloud * 1.4 + fine * 1.2
+          }
+          break
+        }
+        case 'concrete-paving': {
+          // Topcast acid-etch architectural concrete paving w/ crisp saw-cut control joints (~6ft panel grid)
+          const inJoint = u < 0.022 || v < 0.022
+          if (inJoint) {
+            shade = 0.58
+            height = 0.12
+          } else {
+            const sand = (hash2d(x, y) - 0.5) * 0.085
+            const cloud = (hash2d(x >> 3, y >> 3) - 0.5) * 0.045
+            shade = 0.96 + sand + cloud
+            height = 0.76 + sand * 1.8
+          }
+          break
+        }
       }
 
       const r = br * shade * (1 - mixAmt) + mixR * mixAmt
@@ -420,7 +471,11 @@ function buildProceduralMaps(
                 ? [1.64, 1.64]
                 : pattern === 'clay-barrel'
                   ? [1, 3.2 / 3]
-                  : [1, 1]
+                  : pattern === 'concrete-formwork'
+                    ? [0.82, 0.82]
+                    : pattern === 'concrete-paving'
+                      ? [0.55, 0.55]
+                      : [1, 1]
 
   const map = new DataTexture(albedo, size, size, RGBAFormat, UnsignedByteType)
   map.wrapS = RepeatWrapping
@@ -556,6 +611,9 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
           break
         case 'brick-veneer':
           spec = { color: '#a84432', roughness: 0.80, pattern: 'brick-bond', bumpScale: 0.028 }
+          break
+        case 'architectural-concrete':
+          spec = { color: '#a8a6a1', roughness: 0.84, metalness: 0.02, pattern: 'concrete-formwork', bumpScale: 0.030 }
           break
         default:
           spec = { color: '#6c7c8c', roughness: 0.70, pattern: 'lap-siding', bumpScale: 0.022 }
@@ -752,9 +810,9 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
         case 'gravel-drainage':
           return make({ color: override || '#8f9296', roughness: 0.90, pattern: 'stucco-grain', bumpScale: 0.028 })
         case 'concrete-swale':
-          return make({ color: override || '#b2b0aa', roughness: 0.84, pattern: 'plaster-mottle', bumpScale: 0.010 })
+          return make({ color: override || '#b2b0aa', roughness: 0.84, pattern: 'concrete-paving', bumpScale: 0.016 })
         case 'topcast-driveway':
-          return make({ color: override || '#9f9d98', roughness: 0.86, pattern: 'stucco-grain', bumpScale: 0.012 })
+          return make({ color: override || '#9f9d98', roughness: 0.86, pattern: 'concrete-paving', bumpScale: 0.018 })
         case 'mulch-planter':
           return make({ color: override || '#5e4938', roughness: 0.96, pattern: 'stucco-grain', bumpScale: 0.026 })
         case 'exposed-earth-cut':

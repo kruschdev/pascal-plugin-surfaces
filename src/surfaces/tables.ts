@@ -311,6 +311,7 @@ export type SidingKind =
   | 'stucco-3coat'
   | 'metal-standing-seam-wall'
   | 'brick-veneer'
+  | 'architectural-concrete'
 
 // ─── 6. Stone Veneer & Masonry (StoneSet) ─────────────────────
 

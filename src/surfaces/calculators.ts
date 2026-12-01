@@ -466,6 +466,7 @@ const SIDING_SKU_MAP: Readonly<Record<SidingKind, string>> = {
   'stucco-3coat': 'sd-stucco-3coat',
   'metal-standing-seam-wall': 'sd-metal-wall',
   'brick-veneer': 'sv-clay-brick',
+  'architectural-concrete': 'sd-arch-concrete',
 }
 
 export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {

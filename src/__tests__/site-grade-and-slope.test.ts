@@ -154,4 +154,26 @@ describe('Sloped Site Grading & Wall Grade-Following Cladding', () => {
     const badAudit = auditSceneSurfaces(scene, { climateZone: '3B' })
     expect(badAudit.findings.some((f) => f.ruleId === 'SRF-IRC-R401-3-NEGATIVE-DRAINAGE')).toBe(true)
   })
+
+  test('architectural-concrete siding kind renders sloped concrete retaining walls and resolves in CAD & catalog', () => {
+    const grp = buildWallSurfaceCad({
+      start: [0, 0],
+      end: [8, 0],
+      heightM: 3.2,
+      wallThicknessM: 0.305,
+      side: 'exterior',
+      exteriorNormalSign: 1,
+      jobDomain: 'siding',
+      sidingKind: 'architectural-concrete',
+      colorHex: '#A8A6A1',
+      gradeProfile: [
+        { u: 0, bottomYM: 0 },
+        { u: 8, bottomYM: 1.5 },
+      ],
+    })
+    const box = new Box3().setFromObject(grp)
+    expect(box.min.y).toBeCloseTo(0, 2)
+    expect(box.max.y).toBeCloseTo(3.2, 2)
+    expect(box.max.x - box.min.x).toBeCloseTo(8, 1)
+  })
 })

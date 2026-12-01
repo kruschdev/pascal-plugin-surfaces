@@ -281,6 +281,7 @@ export function parseStoneSlabKindFromText(text: string): StoneSlabKind | undefi
  */
 export function parseSidingKindFromText(text: string): SidingKind | undefined {
   const t = text.toLowerCase()
+  if (/\b(architectural\s*concrete|poured\s*concrete|board[\s-]*formed\s*concrete|exposed\s*concrete|cast[\s-]*in[\s-]*place)\b/.test(t)) return 'architectural-concrete'
   if (/\b(stucco|cement\s*plaster|omega\s*7\/8|three[\s-]*coat|3[\s-]*coat)\b/.test(t)) return 'stucco-3coat'
   if (/\b(board[\s-]*and[\s-]*batten|vertical\s*siding)\b/.test(t)) return 'board-and-batten'
   if (/\b(hardie|fiber[\s-]*cement)\b/.test(t)) return 'fiber-cement-lap'
