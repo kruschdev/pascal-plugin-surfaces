@@ -65,13 +65,14 @@ function smoothstep01(t: number): number {
 }
 
 export function pointInSimplePolygon2D(x: number, z: number, poly: readonly Vec2[]): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Array.isArray(poly) || poly.length < 3) return false
   let inside = false
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const xi = safeCoord(poly[i]?.[0], 0)
     const zi = safeCoord(poly[i]?.[1], 0)
     const xj = safeCoord(poly[j]?.[0], 0)
     const zj = safeCoord(poly[j]?.[1], 0)
-    const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi
+    const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi
     if (intersect) inside = !inside
   }
   return inside
@@ -93,7 +94,6 @@ function pointOnSegment2D(
     return Math.hypot(px - ax, pz - az) <= eps
   }
   const t = ((px - ax) * dx + (pz - az) * dz) / lenSq
-  if (t < -eps || t > 1 + eps) return false
   const clampedT = Math.max(0, Math.min(1, t))
   const projX = ax + clampedT * dx
   const projZ = az + clampedT * dz
@@ -106,7 +106,8 @@ export function pointInOrOnSimplePolygon2D(
   poly: readonly Vec2[],
   eps = 1e-6,
 ): boolean {
-  if (!Array.isArray(poly) || poly.length < 3) return false
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Array.isArray(poly) || poly.length < 3) return false
+  const safeEps = Number.isFinite(eps) ? Math.max(0, eps) : 1e-6
   const sx = safeCoord(x, 0)
   const sz = safeCoord(z, 0)
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -114,7 +115,7 @@ export function pointInOrOnSimplePolygon2D(
     const zi = safeCoord(poly[i]?.[1], 0)
     const xj = safeCoord(poly[j]?.[0], 0)
     const zj = safeCoord(poly[j]?.[1], 0)
-    if (pointOnSegment2D(sx, sz, xi, zi, xj, zj, eps)) return true
+    if (pointOnSegment2D(sx, sz, xi, zi, xj, zj, safeEps)) return true
   }
   return pointInSimplePolygon2D(sx, sz, poly)
 }
@@ -133,29 +134,30 @@ export function sampleSiteGradeElevation(spec: SiteGradeSpec, x: number, z: numb
 
   let y = finiteOr(spec.originElevationY, 0)
 
-  const rawProfile = spec.slopeProfile
-  if (Array.isArray(rawProfile) && rawProfile.length >= 2) {
-    const sorted = [...rawProfile]
-      .filter((p) => Number.isFinite(p.axisCoord) && Number.isFinite(p.elevationY))
-      .sort((a, b) => a.axisCoord - b.axisCoord)
-    if (sorted.length >= 2) {
-      const coord = spec.slopeAxis === 'x' ? sx : sz
-      if (coord <= sorted[0]!.axisCoord) {
-        y = sorted[0]!.elevationY
-      } else if (coord >= sorted[sorted.length - 1]!.axisCoord) {
-        y = sorted[sorted.length - 1]!.elevationY
-      } else {
-        for (let i = 0; i < sorted.length - 1; i++) {
-          const a = sorted[i]!
-          const b = sorted[i + 1]!
-          if (coord >= a.axisCoord && coord <= b.axisCoord) {
-            const span = b.axisCoord - a.axisCoord
-            const t = span > 1e-6 ? (coord - a.axisCoord) / span : 0
-            // Slight smoothstep interpolation so hillside contours curve organically like A3.10/A4.10
-            const s = 0.65 * t + 0.35 * smoothstep01(t)
-            y = a.elevationY + (b.elevationY - a.elevationY) * s
-            break
-          }
+  const finiteProfile = Array.isArray(spec.slopeProfile)
+    ? spec.slopeProfile.filter(
+        (p): p is GradeSlopeProfilePoint =>
+          Boolean(p) && Number.isFinite(p.axisCoord) && Number.isFinite(p.elevationY),
+      )
+    : []
+  if (finiteProfile.length >= 2) {
+    const sorted = [...finiteProfile].sort((a, b) => a.axisCoord - b.axisCoord)
+    const coord = spec.slopeAxis === 'x' ? sx : sz
+    if (coord <= sorted[0]!.axisCoord) {
+      y = sorted[0]!.elevationY
+    } else if (coord >= sorted[sorted.length - 1]!.axisCoord) {
+      y = sorted[sorted.length - 1]!.elevationY
+    } else {
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const a = sorted[i]!
+        const b = sorted[i + 1]!
+        if (coord >= a.axisCoord && coord <= b.axisCoord) {
+          const span = b.axisCoord - a.axisCoord
+          const t = span > 1e-6 ? (coord - a.axisCoord) / span : 0
+          // Slight smoothstep interpolation so hillside contours curve organically like A3.10/A4.10
+          const s = 0.65 * t + 0.35 * smoothstep01(t)
+          y = a.elevationY + (b.elevationY - a.elevationY) * s
+          break
         }
       }
     }
@@ -184,7 +186,7 @@ export function sampleSiteGradeElevation(spec: SiteGradeSpec, x: number, z: numb
     let ySum = 0
     const radius = 8.0
     for (const pt of spec.elevationPoints) {
-      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.z) || !Number.isFinite(pt.elevationY)) continue
+      if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.z) || !Number.isFinite(pt.elevationY)) continue
       const d = Math.hypot(sx - pt.x, sz - pt.z)
       if (d < 0.05) {
         y = pt.elevationY
@@ -206,6 +208,7 @@ export function sampleSiteGradeElevation(spec: SiteGradeSpec, x: number, z: numb
   // Optional excavated/leveled building & courtyard pads with smooth side aprons
   if (Array.isArray(spec.flatPads) && spec.flatPads.length > 0) {
     for (const pad of spec.flatPads) {
+      if (!pad || typeof pad !== 'object') continue
       const minX = Math.min(finiteOr(pad.minX, 0), finiteOr(pad.maxX, 0))
       const maxX = Math.max(finiteOr(pad.minX, 0), finiteOr(pad.maxX, 0))
       const minZ = Math.min(finiteOr(pad.minZ, 0), finiteOr(pad.maxZ, 0))
@@ -310,10 +313,22 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
       if (y < minY) minY = y
       if (y > maxY) maxY = y
 
-      const yDx = sampleSiteGradeElevation(cleanSpec, x + 0.5, z)
-      const yDz = sampleSiteGradeElevation(cleanSpec, x, z + 0.5)
-      const gx = (yDx - y) / 0.5
-      const gz = (yDz - y) / 0.5
+      const stepMagX = Math.min(0.5, stepX)
+      const dxStep =
+        (ix === nx && nx > 0) ||
+        (!pointInOrOnSimplePolygon2D(x + stepMagX, z, poly) && pointInOrOnSimplePolygon2D(x - stepMagX, z, poly))
+          ? -stepMagX
+          : stepMagX
+      const stepMagZ = Math.min(0.5, stepZ)
+      const dzStep =
+        (iz === nz && nz > 0) ||
+        (!pointInOrOnSimplePolygon2D(x, z + stepMagZ, poly) && pointInOrOnSimplePolygon2D(x, z - stepMagZ, poly))
+          ? -stepMagZ
+          : stepMagZ
+      const yDx = sampleSiteGradeElevation(cleanSpec, x + dxStep, z)
+      const yDz = sampleSiteGradeElevation(cleanSpec, x, z + dzStep)
+      const gx = (yDx - y) / dxStep
+      const gz = (yDz - y) / dzStep
       const grad = Math.hypot(gx, gz)
       if (grad > maxLocalSlope) maxLocalSlope = grad
       sumSlopeFactor += Math.sqrt(1 + grad * grad)
@@ -348,7 +363,13 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   const verticalRiseM = Math.max(0, maxY - minY)
   const avgSlopeFactor = samples > 0 ? sumSlopeFactor / samples : 1
   const slopedAreaSqft = round2(planAreaSqft * avgSlopeFactor)
-  const hasProfile = Array.isArray(spec.slopeProfile) && spec.slopeProfile.length >= 2
+  const finiteProfile = Array.isArray(spec.slopeProfile)
+    ? spec.slopeProfile.filter(
+        (p): p is GradeSlopeProfilePoint =>
+          Boolean(p) && Number.isFinite(p.axisCoord) && Number.isFinite(p.elevationY),
+      )
+    : []
+  const hasProfile = finiteProfile.length >= 2
   const dirRad = (finiteOr(spec.slopeDirectionDeg, -90) * Math.PI) / 180
   let projSpanM = 0
   if (!hasProfile) {
@@ -371,7 +392,11 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   const avgDepthM = samples > 0 ? sumDepthM / samples : 0
   const earthVolumeCuM = planAreaSqm * avgDepthM
   const earthVolumeCuYd = round2(earthVolumeCuM * 1.30795)
-  const unitUsd = SITE_GRADE_UNIT_COST_USD_PER_SQFT[spec.surfaceKind ?? 'native-hillside'] ?? 3.5
+  const kind = spec.surfaceKind ?? 'native-hillside'
+  const unitUsd =
+    typeof kind === 'string' && Object.hasOwn(SITE_GRADE_UNIT_COST_USD_PER_SQFT, kind)
+      ? SITE_GRADE_UNIT_COST_USD_PER_SQFT[kind]
+      : 3.5
   const estimatedCostUsd = round2(slopedAreaSqft * unitUsd)
 
   return {

@@ -13,7 +13,9 @@ import { type SurfacesSchedule, buildSurfacesSchedule } from './schedule'
 import {
   type ClimateZone,
   DOMAIN_LABELS,
+  SITE_GRADE_UNIT_COST_USD_PER_SQFT,
   type SceneNodeLike,
+  type SiteGradeSurfaceKind,
   type SurfaceDomain,
   csvCell,
   round2,
@@ -63,6 +65,12 @@ export type SurfacesBomResult = {
   readonly grandTotalUsd: number
 }
 
+function safeDomainLabel(domain: SurfaceDomain): string {
+  return typeof domain === 'string' && Object.hasOwn(DOMAIN_LABELS, domain)
+    ? DOMAIN_LABELS[domain]
+    : String(domain ?? 'other')
+}
+
 export function buildSurfacesBom(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: SurfacesPricingOptions = {},
@@ -103,7 +111,9 @@ export function buildSurfacesBom(
     }
   >()
 
-  const recomputeLabor = Boolean(options.schedule && options.laborRateUsd !== undefined)
+  const recomputeLabor = Boolean(
+    options.schedule && typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd),
+  )
   for (const entry of schedule.evaluatedJobs) {
     for (const line of entry.job.lines) {
       const key = `${line.skuId}::${line.unitMaterialUsd}`
@@ -113,7 +123,7 @@ export function buildSurfacesBom(
         cur.quantity = round2(cur.quantity + line.quantity)
         cur.materialUsd = round2(cur.materialUsd + line.materialUsd)
         cur.laborHours = round2(cur.laborHours + line.laborHours)
-        cur.laborUsd = recomputeLabor ? round2(cur.laborHours * laborRateUsd) : round2(cur.laborUsd + lineLaborUsd)
+        cur.laborUsd = round2(cur.laborUsd + lineLaborUsd)
       } else {
         agg.set(key, {
           skuId: line.skuId,
@@ -133,13 +143,19 @@ export function buildSurfacesBom(
 
   // Roll up surfaces:site-grade contoured terrain & hardscape grading schedules into unified BOM
   for (const sg of schedule.siteGradeSchedule ?? []) {
-    if (sg.slopedAreaSqft <= 0 || sg.totalUsd <= 0) continue
+    if (!Number.isFinite(sg.slopedAreaSqft) || sg.slopedAreaSqft <= 0 || !Number.isFinite(sg.totalUsd) || sg.totalUsd <= 0) {
+      continue
+    }
     const skuId = `sg-${sg.surfaceKind}`
-    const unitRate = round2(sg.totalUsd / Math.max(0.01, sg.slopedAreaSqft))
-    const unitMat = round2(unitRate * 0.6)
+    const knownRate =
+      typeof sg.surfaceKind === 'string' && Object.hasOwn(SITE_GRADE_UNIT_COST_USD_PER_SQFT, sg.surfaceKind)
+        ? SITE_GRADE_UNIT_COST_USD_PER_SQFT[sg.surfaceKind as SiteGradeSurfaceKind]
+        : undefined
+    const baseRate = knownRate ?? round2(sg.totalUsd / Math.max(0.01, sg.slopedAreaSqft))
+    const unitMat = round2(baseRate * 0.6)
     const matUsd = round2(sg.totalUsd * 0.6)
-    const labUsd = round2(sg.totalUsd - matUsd)
-    const labHrs = laborRateUsd > 0 ? round2(labUsd / laborRateUsd) : 0
+    const labHrs = round2((sg.totalUsd * 0.4) / 65)
+    const labUsd = round2(labHrs * laborRateUsd)
     const key = `${skuId}::${unitMat}`
     const cur = agg.get(key)
     if (cur) {
@@ -166,10 +182,15 @@ export function buildSurfacesBom(
   const lines: SurfacesBomLine[] = [...agg.values()]
     .map((v) => ({
       ...v,
-      domainLabel: DOMAIN_LABELS[v.domain],
+      domainLabel: safeDomainLabel(v.domain),
       totalUsd: round2(v.materialUsd + v.laborUsd),
     }))
-    .sort((a, b) => a.domain.localeCompare(b.domain) || a.category.localeCompare(b.category) || a.item.localeCompare(b.item))
+    .sort(
+      (a, b) =>
+        String(a.domain ?? '').localeCompare(String(b.domain ?? '')) ||
+        String(a.category ?? '').localeCompare(String(b.category ?? '')) ||
+        String(a.item ?? '').localeCompare(String(b.item ?? '')),
+    )
 
   const domainMap = new Map<SurfaceDomain, { lineCount: number; materialUsd: number; laborHours: number; laborUsd: number }>()
   let subtotalMaterialUsd = 0
@@ -190,7 +211,7 @@ export function buildSurfacesBom(
 
   const byDomain: SurfacesDomainSubtotal[] = [...domainMap.entries()].map(([domain, v]) => ({
     domain,
-    label: DOMAIN_LABELS[domain],
+    label: safeDomainLabel(domain),
     lineCount: v.lineCount,
     materialUsd: v.materialUsd,
     laborHours: v.laborHours,

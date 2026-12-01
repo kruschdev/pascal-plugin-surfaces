@@ -8,8 +8,13 @@
  */
 
 import { type DeclarativeRule, validateRuleTable } from '@kruschdev/pascal-mep-kernel/rules'
-import { isPowderOrHalfBathName } from './blueprint-resolver'
-import { extractBuildingSurfaceAnatomy } from './geometry'
+import { detectRoomPlumbingFixtures, isPowderOrHalfBathName } from './blueprint-resolver'
+import {
+  belongsToLevel,
+  extractBuildingSurfaceAnatomy,
+  resolveBuildingId,
+  resolveNodeLevelId,
+} from './geometry'
 import {
   computeSiteGradeMetrics,
   pointInOrOnSimplePolygon2D,
@@ -117,15 +122,69 @@ export function auditSceneSurfaces(
 ): SurfaceAuditResult {
   const allNodes = Object.values(nodes)
   const all = allNodes.filter((n) => n.visible !== false)
-  const asmNode =
-    all.find((n) => n.type === 'surfaces:assembly') ??
-    allNodes.find((n) => n.type === 'surfaces:assembly')
+  const visibleAssemblies = all.filter((n) => n.type === 'surfaces:assembly')
+  const candidateAssemblies =
+    visibleAssemblies.length > 0 ? visibleAssemblies : allNodes.filter((n) => n.type === 'surfaces:assembly')
+  const asmNode = candidateAssemblies[0]
+  const assemblyByBuilding = new Map<string, SceneNodeLike>()
+  for (const a of candidateAssemblies) {
+    const bId = resolveBuildingId(nodes, a.id)
+    if (bId && !assemblyByBuilding.has(bId)) {
+      assemblyByBuilding.set(bId, a)
+    }
+  }
+  const validOptionZone =
+    typeof options.climateZone === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, options.climateZone)
+      ? (options.climateZone as ClimateZone)
+      : undefined
   const rawAsmZone = asmNode?.climateZone
   const climateZone: ClimateZone =
-    options.climateZone ??
-    (typeof rawAsmZone === 'string' && rawAsmZone in CLIMATE_ZONE_SPECS ? (rawAsmZone as ClimateZone) : '4A')
-  const zoneSpec = CLIMATE_ZONE_SPECS[climateZone]
+    validOptionZone ??
+    (typeof rawAsmZone === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, rawAsmZone) ? (rawAsmZone as ClimateZone) : '4A')
   const anatomy = extractBuildingSurfaceAnatomy(nodes)
+  const finiteNum = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback
+
+  const structuralAssemblies = all.filter((n) => n.type === 'structural:assembly')
+  const resolveStructuralForNode = (
+    targetNode: SceneNodeLike,
+  ): { studSpacingIn: 16 | 24; exteriorStudDepth: '2x4' | '2x6' } => {
+    if (structuralAssemblies.length === 0) {
+      return {
+        studSpacingIn: anatomy.crossTrade.studSpacingIn,
+        exteriorStudDepth: anatomy.crossTrade.exteriorStudDepth,
+      }
+    }
+    const lvlId = resolveNodeLevelId(nodes, targetNode)
+    const bId = resolveBuildingId(nodes, targetNode.id)
+    let matched = lvlId ? structuralAssemblies.filter((sa) => belongsToLevel(nodes, sa, lvlId)) : []
+    if (matched.length === 0 && bId) {
+      matched = structuralAssemblies.filter((sa) => resolveBuildingId(nodes, sa.id) === bId)
+    }
+    if (matched.length === 0) {
+      return {
+        studSpacingIn: anatomy.crossTrade.studSpacingIn,
+        exteriorStudDepth: anatomy.crossTrade.exteriorStudDepth,
+      }
+    }
+    let studSpacingIn: 16 | 24 = 16
+    let exteriorStudDepth: '2x4' | '2x6' = '2x6'
+    for (const sa of matched) {
+      if (sa.studSpacingIn === 24) studSpacingIn = 24
+      else if (sa.studSpacingIn === 16) studSpacingIn = 16
+      if (sa.studSize === '2x4') exteriorStudDepth = '2x4'
+      else if (sa.studSize === '2x6') exteriorStudDepth = '2x6'
+    }
+    return { studSpacingIn, exteriorStudDepth }
+  }
+
+  const resolveClimateZoneForNode = (targetNode: SceneNodeLike): ClimateZone => {
+    if (validOptionZone) return validOptionZone
+    const bId = resolveBuildingId(nodes, targetNode.id)
+    const bAsm = (bId ? assemblyByBuilding.get(bId) : undefined) ?? asmNode
+    const rawZ = bAsm?.climateZone
+    return typeof rawZ === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, rawZ) ? (rawZ as ClimateZone) : climateZone
+  }
 
   const findings: SurfaceAuditFinding[] = []
   let seq = 1
@@ -140,12 +199,60 @@ export function auditSceneSurfaces(
     findings.push({ id: `srf_f_${seq++}`, ruleId, severity, codeRef, title, message, nodeIds })
   }
 
+  const hasZoneWetEvidence = (zone: SceneNodeLike | undefined): boolean => {
+    if (!zone?.metadata || typeof zone.metadata !== 'object') return false
+    const zMeta = zone.metadata as Record<string, unknown>
+    const sp = zMeta.surfacePlan && typeof zMeta.surfacePlan === 'object' ? (zMeta.surfacePlan as Record<string, unknown>) : null
+    if (
+      sp?.hasShower === true ||
+      sp?.hasTub === true ||
+      sp?.wetSurroundAreaKind === 'shower-surround' ||
+      sp?.wetSurroundAreaKind === 'tub-surround'
+    ) {
+      return true
+    }
+    const fs = zMeta.finishSpec && typeof zMeta.finishSpec === 'object' ? (zMeta.finishSpec as Record<string, unknown>) : null
+    if (fs) {
+      for (const field of [fs.wallFinish, fs.floorFinish, fs.countertopOrAccent]) {
+        if (typeof field === 'string' && /\b(shower|tub)\b/i.test(field)) return true
+      }
+    }
+    return false
+  }
+
   const explicitPowderWetOptIn = (n: SceneNodeLike): boolean => {
-    const rid = typeof n.roomId === 'string' ? n.roomId : ''
-    const zone = rid ? nodes[rid] : undefined
-    const zMeta = zone?.metadata && typeof zone.metadata === 'object' ? (zone.metadata as Record<string, unknown>) : null
-    const sp = zMeta?.surfacePlan && typeof zMeta.surfacePlan === 'object' ? (zMeta.surfacePlan as Record<string, unknown>) : null
-    return sp?.hasShower === true || sp?.hasTub === true || sp?.wetSurroundAreaKind === 'shower-surround' || sp?.wetSurroundAreaKind === 'tub-surround'
+    const rid = typeof n.roomId === 'string' && n.roomId ? n.roomId : ''
+    if (rid && hasZoneWetEvidence(nodes[rid])) return true
+
+    const nodeLvl = resolveNodeLevelId(nodes, n)
+    const rawTargetName = String(n.roomName ?? n.name ?? '').trim().toLowerCase()
+
+    const matchingRooms = anatomy.rooms.filter((r) => {
+      if (rid && r.id === rid) return true
+      if (!rawTargetName) return false
+      if (nodeLvl && r.levelId && r.levelId !== nodeLvl) return false
+      const rName = r.name.trim().toLowerCase()
+      return rName.length > 0 && (rName === rawTargetName || rawTargetName.startsWith(`${rName} `))
+    })
+
+    for (const r of matchingRooms) {
+      if (hasZoneWetEvidence(nodes[r.id])) return true
+      const fixtures = detectRoomPlumbingFixtures(nodes, r)
+      if (fixtures.hasShower || fixtures.hasTub) return true
+    }
+
+    if (!rid && rawTargetName) {
+      for (const cand of allNodes) {
+        if (cand.type !== 'zone') continue
+        if (nodeLvl && !belongsToLevel(nodes, cand, nodeLvl)) continue
+        const cName = String(cand.name ?? '').trim().toLowerCase()
+        if (cName && (cName === rawTargetName || rawTargetName.startsWith(`${cName} `)) && hasZoneWetEvidence(cand)) {
+          return true
+        }
+      }
+    }
+
+    return false
   }
 
   // 1. Assembly-level IECC insulation & IRC R702.7 vapor retarder checks
@@ -154,22 +261,25 @@ export function auditSceneSurfaces(
     const includeInsul = n.includeInsulation !== false
     if (includeInsul) {
       const nodeZone =
-        typeof n.climateZone === 'string' && n.climateZone in CLIMATE_ZONE_SPECS
+        typeof n.climateZone === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, n.climateZone)
           ? (n.climateZone as ClimateZone)
           : undefined
-      const asmZone: ClimateZone = options.climateZone ?? nodeZone ?? climateZone
+      const asmZone: ClimateZone = validOptionZone ?? nodeZone ?? climateZone
       const asmZoneSpec = CLIMATE_ZONE_SPECS[asmZone]
+      const asmStruct = resolveStructuralForNode(n)
       const wallInsul: InsulationKind =
-        typeof n.wallInsulationKind === 'string' && n.wallInsulationKind in INSULATION_R_VALUE
+        typeof n.wallInsulationKind === 'string' && Object.hasOwn(INSULATION_R_VALUE, n.wallInsulationKind)
           ? (n.wallInsulationKind as InsulationKind)
           : 'fiberglass-batt-r21'
       const atticInsul: InsulationKind =
-        typeof n.atticInsulationKind === 'string' && n.atticInsulationKind in INSULATION_R_VALUE
+        typeof n.atticInsulationKind === 'string' && Object.hasOwn(INSULATION_R_VALUE, n.atticInsulationKind)
           ? (n.atticInsulationKind as InsulationKind)
           : 'blown-cellulose-r49'
-      const wallR = INSULATION_R_VALUE[wallInsul] ?? 0
+      const extSheathing = String(n.exteriorSheathing ?? 'osb-7/16')
+      const sheathingBonusR = extSheathing === 'zip-system-r-sheathing' ? 6 : 0
+      const wallR = (INSULATION_R_VALUE[wallInsul] ?? 0) + sheathingBonusR
       const atticR = INSULATION_R_VALUE[atticInsul] ?? 0
-      const minWallR = anatomy.crossTrade.exteriorStudDepth === '2x4' ? 13 : asmZoneSpec.ieccWallR
+      const minWallR = asmStruct.exteriorStudDepth === '2x4' ? 13 : asmZoneSpec.ieccWallR
       if (wallR < minWallR) {
         push(
           'SRF-IECC-WALL-R',
@@ -192,7 +302,6 @@ export function auditSceneSurfaces(
       }
       // IRC R702.7 vapor barrier / retarder checks
       const vaporBarrier = String(n.vaporBarrier ?? 'kraft-faced')
-      const extSheathing = String(n.exteriorSheathing ?? 'osb-7/16')
       if (vaporBarrier === 'poly-6mil' && (extSheathing === 'zip-system-r-sheathing' || wallInsul === 'spray-foam-closed-cell')) {
         push(
           'SRF-DOUBLE-VAPOR-BARRIER',
@@ -241,8 +350,8 @@ export function auditSceneSurfaces(
     // Interior drywall, paint, paneling & plaster checks
     if (side === 'interior' || side === 'both') {
       const board = String(n.drywallBoard ?? 'standard-1/2')
-      const layers = typeof n.drywallLayers === 'number' ? n.drywallLayers : 1
-      const finishLevel = (typeof n.drywallFinishLevel === 'number' ? n.drywallFinishLevel : 4) as DrywallFinishLevel
+      const layers = finiteNum(n.drywallLayers, 1)
+      const finishLevel = finiteNum(n.drywallFinishLevel, 4) as DrywallFinishLevel
       const includePaint = n.includePaint !== false
       const paintFinish = String(n.paintFinish ?? 'eggshell') as PaintFinish
       const includePrimer = n.includePrimer !== false
@@ -304,10 +413,14 @@ export function auditSceneSurfaces(
         }
       }
 
-      // Wall paneling & specialty plaster wet-room compliance
+      // Wall paneling & specialty plaster wet-room compliance (blueprint-referenced dry half-baths / powder rooms without shower/tub are exempt)
+      const isDryHalfBath =
+        Boolean((n.metadata as Record<string, unknown> | undefined)?.blueprintReferenced) &&
+        isPowderOrHalfBathName(String(n.roomName ?? n.name ?? '')) &&
+        !explicitPowderWetOptIn(n)
       if (domain === 'wall-paneling') {
         const pKind = String(n.panelingKind ?? 'shiplap-mdf')
-        if (HIGH_MOISTURE_ROOMS.has(roomKind) && pKind === 'shiplap-mdf') {
+        if (HIGH_MOISTURE_ROOMS.has(roomKind) && !isDryHalfBath && pKind === 'shiplap-mdf') {
           push(
             'SRF-AWI-MDF-WET-ROOM',
             'error',
@@ -318,6 +431,7 @@ export function auditSceneSurfaces(
           )
         } else if (
           HIGH_MOISTURE_ROOMS.has(roomKind) &&
+          !isDryHalfBath &&
           (pKind === 'wallpaper-grasscloth' || pKind === 'acoustic-wood-slat')
         ) {
           push(
@@ -332,7 +446,12 @@ export function auditSceneSurfaces(
       }
       if (domain === 'plaster') {
         const plKind = String(n.plasterKind ?? 'venetian-lime-plaster')
-        if (HIGH_MOISTURE_ROOMS.has(roomKind) && plKind !== 'tadelakt-waterproof' && plKind !== 'microcement-seamless') {
+        if (
+          HIGH_MOISTURE_ROOMS.has(roomKind) &&
+          !isDryHalfBath &&
+          plKind !== 'tadelakt-waterproof' &&
+          plKind !== 'microcement-seamless'
+        ) {
           push(
             'SRF-PLASTER-WET-SEALER',
             'warning',
@@ -399,7 +518,7 @@ export function auditSceneSurfaces(
     if (side === 'exterior' || side === 'both') {
       const includeSheathing = n.includeSheathing !== false
       const wrbKind = String(n.wrbKind ?? 'tyvek-housewrap')
-      const clearanceIn = typeof n.gradeClearanceIn === 'number' ? n.gradeClearanceIn : 6
+      const clearanceIn = finiteNum(n.gradeClearanceIn, 6)
       const isCastConcreteOrRetaining =
         domain === 'siding' && (n.sidingKind === 'architectural-concrete' || n.isRetainingWall === true)
 
@@ -480,23 +599,20 @@ export function auditSceneSurfaces(
     }
   }
 
-  // Pre-collect compliant dedicated garage ceiling nodes by both roomId and roomName so auto-populated floors pair cleanly with manual/MCP ceilings
-  const compliantGarageCeilingKeys = new Set<string>()
+  // Pre-collect dedicated garage ceiling nodes by both roomId and roomName so garage floor nodes with
+  // `includeCeilingDrywall === false` defer to the separate ceiling node instead of emitting duplicate findings.
+  const separateGarageCeilingKeys = new Set<string>()
   for (const n of all) {
     if (n.type !== 'surfaces:floor-finish') continue
     if (String(n.jobDomain ?? 'flooring') !== 'ceiling') continue
     const rk = String(n.roomKind ?? 'other') as RoomKind
     if (!FIRE_RATED_ROOMS.has(rk)) continue
-    const cSys = String(n.ceilingSystem ?? 'drywall-flat')
-    const cBoard = String(n.ceilingDrywallBoard ?? 'standard-1/2')
-    if (cSys === 'drywall-flat' && cBoard === 'fire-rated-type-x-5/8') {
-      const pid = String(n.parentId ?? '')
-      if (typeof n.roomId === 'string' && n.roomId) {
-        compliantGarageCeilingKeys.add(`${pid}::id:${n.roomId.toLowerCase()}`)
-      }
-      if (typeof n.roomName === 'string' && n.roomName) {
-        compliantGarageCeilingKeys.add(`${pid}::name:${n.roomName.toLowerCase()}`)
-      }
+    const pid = String(n.parentId ?? '')
+    if (typeof n.roomId === 'string' && n.roomId) {
+      separateGarageCeilingKeys.add(`${pid}::id:${n.roomId.toLowerCase()}`)
+    }
+    if (typeof n.roomName === 'string' && n.roomName) {
+      separateGarageCeilingKeys.add(`${pid}::name:${n.roomName.toLowerCase()}`)
     }
   }
 
@@ -588,7 +704,8 @@ export function auditSceneSurfaces(
     const ceilBoard = String(n.ceilingDrywallBoard ?? 'standard-1/2')
 
     // Ceiling 24" OC sag-resistance check (interoperates with `structural:assembly`)
-    if (hasActiveCeiling && ceilSys === 'drywall-flat' && anatomy.crossTrade.studSpacingIn === 24) {
+    const nodeStruct = resolveStructuralForNode(n)
+    if (hasActiveCeiling && ceilSys === 'drywall-flat' && nodeStruct.studSpacingIn === 24) {
       if (ceilBoard === 'standard-1/2') {
         push(
           'SRF-IRC-R702-3-5-CEILING-SAG',
@@ -604,11 +721,11 @@ export function auditSceneSurfaces(
       const pid = String(n.parentId ?? '')
       const idKey = typeof n.roomId === 'string' && n.roomId ? `${pid}::id:${n.roomId.toLowerCase()}` : null
       const nameKey = typeof n.roomName === 'string' && n.roomName ? `${pid}::name:${n.roomName.toLowerCase()}` : null
-      const satisfiedBySeparateCeiling =
+      const deferredToSeparateCeiling =
         isRoomFloor &&
         !hasActiveCeiling &&
-        Boolean((idKey && compliantGarageCeilingKeys.has(idKey)) || (nameKey && compliantGarageCeilingKeys.has(nameKey)))
-      if (!satisfiedBySeparateCeiling && (!hasActiveCeiling || ceilSys !== 'drywall-flat' || ceilBoard !== 'fire-rated-type-x-5/8')) {
+        Boolean((idKey && separateGarageCeilingKeys.has(idKey)) || (nameKey && separateGarageCeilingKeys.has(nameKey)))
+      if (!deferredToSeparateCeiling && (!hasActiveCeiling || ceilSys !== 'drywall-flat' || ceilBoard !== 'fire-rated-type-x-5/8')) {
         push(
           'SRF-IRC-R302-6-GARAGE-CEILING',
           'error',
@@ -619,7 +736,7 @@ export function auditSceneSurfaces(
         )
       }
     }
-    const ceilHM = typeof n.ceilingHeightM === 'number' ? n.ceilingHeightM : 2.7432
+    const ceilHM = finiteNum(n.ceilingHeightM, 2.7432)
     if (hasActiveCeiling && (ceilSys === 'act-drop-2x2' || ceilSys === 'act-drop-2x4') && ceilHM < 2.438) {
       push(
         'SRF-ASTM-C635-ACT-CLEARANCE',
@@ -636,7 +753,7 @@ export function auditSceneSurfaces(
   for (const n of all) {
     if (n.type !== 'surfaces:counter-slab') continue
     const slabKind = String(n.slabKind ?? 'granite-polished')
-    const overhangIn = typeof n.overhangIn === 'number' ? n.overhangIn : 1.5
+    const overhangIn = finiteNum(n.overhangIn, 1.5)
     const hasSupportBrackets = n.hasSupportBrackets !== false
     const sealed = n.sealed !== false
     const app = String(n.application ?? 'kitchen-counter')
@@ -683,11 +800,19 @@ export function auditSceneSurfaces(
   let totalPipeBoots = 0
   for (const n of roofNodes) {
     const kind = String(n.roofingKind ?? 'asphalt-architectural')
-    const pitchDeg = typeof n.pitchDeg === 'number' ? n.pitchDeg : 26.57
+    const roofTypeStr = String(n.roofType ?? '')
+    const pitchDeg =
+      roofTypeStr === 'flat'
+        ? 0
+        : typeof n.pitchDeg === 'number' && Number.isFinite(n.pitchDeg)
+          ? n.pitchDeg
+          : 26.57
     const rise = riseOver12FromDeg(pitchDeg)
     const isShingle = kind.startsWith('asphalt-')
     const isFlat = kind === 'tpo-flat-membrane' || kind === 'epdm-flat-membrane'
-    totalPipeBoots += typeof n.pipeBoots === 'number' ? n.pipeBoots : 0
+    const roofZone = resolveClimateZoneForNode(n)
+    const roofZoneSpec = CLIMATE_ZONE_SPECS[roofZone]
+    totalPipeBoots += Math.max(0, finiteNum(n.pipeBoots, 0))
 
     if (isShingle && rise < 2) {
       push(
@@ -709,12 +834,12 @@ export function auditSceneSurfaces(
         [n.id],
       )
     }
-    if (!isFlat && zoneSpec.requiresIceShield && n.includeIceShield === false) {
+    if (!isFlat && roofZoneSpec.requiresIceShield && n.includeIceShield === false) {
       push(
         'SRF-IRC-R905-1-2-ICE-SHIELD',
         'error',
         'IRC R905.1.2',
-        `Climate Zone ${climateZone} roof missing Ice & Water Shield`,
+        `Climate Zone ${roofZone} roof missing Ice & Water Shield`,
         'Install self-adhering ice barrier extending at least 24" inside exterior wall line (3 ft eave strip) and all valleys.',
         [n.id],
       )
@@ -729,8 +854,8 @@ export function auditSceneSurfaces(
         [n.id],
       )
     }
-    const roofTypeStr = String(n.roofType ?? 'gable')
-    const hasRidgeGeometry = roofTypeStr !== 'flat' && roofTypeStr !== 'conical'
+    const effectiveRoofType = roofTypeStr || 'gable'
+    const hasRidgeGeometry = effectiveRoofType !== 'flat' && effectiveRoofType !== 'conical'
     if (!isFlat && hasRidgeGeometry && n.includeRidgeVent !== false && (n.hasSoffitIntake === false || n.includeSoffitFascia === false)) {
       push(
         'SRF-IRC-R806-VENT-BALANCE',
@@ -757,8 +882,11 @@ export function auditSceneSurfaces(
   const siteGradeNodes = all.filter((n) => n.type === 'surfaces:site-grade')
   for (const n of siteGradeNodes) {
     if (!Array.isArray(n.polygon) || n.polygon.length < 3) continue
-    const surfaceKind = String(n.surfaceKind ?? 'native-hillside') as SiteGradeSurfaceKind
-    const isImpervious = SITE_GRADE_IS_IMPERVIOUS[surfaceKind] ?? false
+    const rawSurfaceKind = String(n.surfaceKind ?? 'native-hillside')
+    const surfaceKind = (
+      Object.hasOwn(SITE_GRADE_IS_IMPERVIOUS, rawSurfaceKind) ? rawSurfaceKind : 'native-hillside'
+    ) as SiteGradeSurfaceKind
+    const isImpervious = SITE_GRADE_IS_IMPERVIOUS[surfaceKind]
     const minReqPct = isImpervious ? 2 : 5
     const metrics = computeSiteGradeMetrics({
       polygon: n.polygon as unknown as readonly (readonly [number, number])[],
@@ -823,7 +951,7 @@ export function auditSceneSurfaces(
     )
     if (validProfile.length < 2) continue
 
-    const clearanceIn = typeof n.gradeClearanceIn === 'number' ? n.gradeClearanceIn : 6
+    const clearanceIn = finiteNum(n.gradeClearanceIn, 6)
     const minIn = domain === 'stone-veneer' || siding === 'brick-veneer' || siding === 'stucco-3coat' ? 4 : 6
     const minClearanceM = minIn * 0.0254
 
@@ -908,6 +1036,7 @@ export function auditSceneSurfaces(
           localMaxGradeY = Math.max(localMaxGradeY, pt.bottomYM, sampleWallGradeProfile(lenM, validProfile, pt.u))
         }
       }
+      if (sillY <= 0.08 && localMaxGradeY <= 0.30) continue
       if (localMaxGradeY > 0.01 && sillY - localMaxGradeY < minClearanceM - 0.005) {
         const sillClearanceIn = Math.max(0, round2((sillY - localMaxGradeY) / 0.0254))
         minEffectiveClearanceIn = Math.min(minEffectiveClearanceIn, sillClearanceIn)

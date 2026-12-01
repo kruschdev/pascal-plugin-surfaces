@@ -17,13 +17,23 @@ export default function SurfacesChatCard({ toolName, output, state, actions }: C
     | undefined
   const nodeId = typeof data?.nodeId === 'string' ? data.nodeId : null
   const recipeId = typeof data?.recipeId === 'string' ? data.recipeId : null
+  const refusalError =
+    output && 'error' in output && typeof output.error === 'string' && output.error.length > 0
+      ? output.error
+      : null
+  const refusalCode =
+    output && 'code' in output && typeof output.code === 'string' && output.code.length > 0
+      ? output.code
+      : null
 
   return (
     <div
       style={{
         padding: 10,
         borderRadius: 8,
-        border: '1px solid var(--border, rgba(255,255,255,0.16))',
+        border: refusalError
+          ? '1px solid rgba(239,68,68,0.45)'
+          : '1px solid var(--border, rgba(255,255,255,0.16))',
         fontSize: 12,
         display: 'flex',
         flexDirection: 'column',
@@ -34,6 +44,41 @@ export default function SurfacesChatCard({ toolName, output, state, actions }: C
         <span>{toolName}</span>
         <span style={{ fontSize: 11, opacity: 0.75 }}>{state}</span>
       </div>
+      {refusalError && (
+        <div
+          role="alert"
+          style={{
+            padding: '6px 8px',
+            borderRadius: 6,
+            background: 'rgba(239,68,68,0.14)',
+            border: '1px solid rgba(239,68,68,0.4)',
+            color: '#fca5a5',
+            fontSize: 11,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flexWrap: 'wrap',
+          }}
+        >
+          {refusalCode && (
+            <span
+              style={{
+                padding: '1px 6px',
+                borderRadius: 4,
+                background: 'rgba(245,158,11,0.22)',
+                border: '1px solid rgba(245,158,11,0.5)',
+                color: '#fcd34d',
+                fontFamily: 'monospace',
+                fontSize: 10,
+                fontWeight: 700,
+              }}
+            >
+              {refusalCode}
+            </span>
+          )}
+          <span>{refusalError}</span>
+        </div>
+      )}
       {output?.text && <div style={{ opacity: 0.85 }}>{output.text}</div>}
       {summary && <div style={{ fontSize: 11 }}>{summary}</div>}
       {recipeId && (
@@ -77,7 +122,7 @@ export default function SurfacesChatCard({ toolName, output, state, actions }: C
                         ? 'envelope'
                         : 'rooms'
             useSurfacesUi.getState().setActiveTab(nextTab)
-            actions.openView(SURFACES_SCHEDULE_VIEW_ID)
+            actions.openView(SURFACES_SCHEDULE_VIEW_ID, { beside: true })
           }}
           style={{ background: 'transparent', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: 11, padding: 0 }}
         >

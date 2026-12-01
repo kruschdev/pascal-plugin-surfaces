@@ -246,11 +246,9 @@ export function buildSurfacesWallFinishGeometry(
     drywallBoard: node.drywallBoard as DrywallBoardKind,
     paintFinish: node.paintFinish as PaintFinish,
     colorHex:
-      node.jobDomain === 'siding' || node.jobDomain === 'trim'
-        ? rawColor
-        : node.includePaint || node.jobDomain === 'paint'
-          ? (rawColor ?? '#f1efe8')
-          : undefined,
+      node.jobDomain === 'paint' || (node.jobDomain === 'drywall' && node.includePaint)
+        ? (rawColor ?? '#f1efe8')
+        : rawColor,
     sheathingKind: node.sheathingKind as SheathingKind,
     sidingKind: node.sidingKind as SidingKind,
     stoneVeneerKind: node.stoneVeneerKind as StoneVeneerKind | undefined,
@@ -259,7 +257,7 @@ export function buildSurfacesWallFinishGeometry(
     panelingKind: node.panelingKind as WallPanelingKind | undefined,
     plasterKind: node.plasterKind as PlasterKind | undefined,
     trimPackage: node.trimPackage as TrimPackageKind | undefined,
-    gradeProfile: node.gradeProfile,
+    gradeProfile: node.side !== 'interior' ? node.gradeProfile : undefined,
   })
 }
 
@@ -283,9 +281,38 @@ export function buildSurfacesWallFinishFloorplan(
               : node.jobDomain === 'trim'
                 ? '#475569'
                 : '#94a3b8'
+  const dx = ex - sx
+  const dz = ez - sz
+  const len = Math.hypot(dx, dz)
+  if (len <= 1e-4) {
+    return {
+      kind: 'group',
+      children: [{ kind: 'line', x1: sx, y1: sz, x2: ex, y2: ez, stroke, strokeWidth: 0.04 }],
+    }
+  }
+  const nx = -dz / len
+  const nz = dx / len
+  const wallThicknessM =
+    typeof node.wallThicknessM === 'number' && Number.isFinite(node.wallThicknessM) ? node.wallThicknessM : 0.15
+  const offset = wallThicknessM / 2 + 0.02
+  const extSign = node.exteriorNormalSign ?? 0
+  const signs: number[] =
+    node.side === 'both'
+      ? [1, -1]
+      : node.side === 'exterior'
+        ? [extSign !== 0 ? extSign : 1]
+        : [extSign !== 0 ? -extSign : -1]
   return {
     kind: 'group',
-    children: [{ kind: 'line', x1: sx, y1: sz, x2: ex, y2: ez, stroke, strokeWidth: 0.04 }],
+    children: signs.map((sgn) => ({
+      kind: 'line' as const,
+      x1: sx + nx * sgn * offset,
+      y1: sz + nz * sgn * offset,
+      x2: ex + nx * sgn * offset,
+      y2: ez + nz * sgn * offset,
+      stroke,
+      strokeWidth: 0.04,
+    })),
   }
 }
 

@@ -13,7 +13,7 @@ import { auditSceneSurfaces } from '../surfaces/audit'
 import { buildSurfacesSchedule } from '../surfaces/schedule'
 import type { ClimateZone, SceneNodeLike } from '../surfaces/tables'
 import { useSurfacesUi } from './store'
-import { SURFACES_SCHEDULE_VIEW_ID } from './surfaces-panel'
+import { SURFACES_SCHEDULE_VIEW_ID, resolveBuildingId } from './surfaces-panel'
 
 export default function SurfacesInspectorCard({ node }: { node?: AnyNode }) {
   const nodes = useScene((s) => s.nodes) as unknown as Readonly<Record<string, SceneNodeLike>>
@@ -30,21 +30,48 @@ export default function SurfacesInspectorCard({ node }: { node?: AnyNode }) {
       [raw.id]: { ...raw, visible: true },
     }
   }, [nodes, raw])
-  const sceneAssembly = useMemo(() => {
-    const allAsm = Object.values(effectiveNodes).filter((n) => n.type === 'surfaces:assembly')
-    const nodeLevelId = raw?.parentId
-    return (nodeLevelId ? allAsm.find((n) => n.parentId === nodeLevelId) : undefined) ?? allAsm[0]
+  const targetLevelId = useMemo(() => {
+    const visited = new Set<string>()
+    let cur: string | null | undefined = raw?.parentId
+    while (cur && !visited.has(cur)) {
+      visited.add(cur)
+      const n = effectiveNodes[cur]
+      if (!n || typeof n.type !== 'string') break
+      if (n.type === 'level') return cur
+      cur = n.parentId
+    }
+    return raw?.parentId ?? null
   }, [effectiveNodes, raw?.parentId])
+  const targetBuildingId = useMemo(
+    () => resolveBuildingId(effectiveNodes, targetLevelId ?? raw?.parentId ?? raw?.id),
+    [effectiveNodes, targetLevelId, raw?.parentId, raw?.id],
+  )
+  const hasAnySceneAssembly = useMemo(
+    () => Object.values(effectiveNodes).some((n) => Boolean(n && typeof n.type === 'string' && n.type === 'surfaces:assembly')),
+    [effectiveNodes],
+  )
+  const sceneAssembly = useMemo(() => {
+    if (raw?.type === 'surfaces:assembly') return raw
+    const record = effectiveNodes
+    const allAsm = Object.values(record).filter(
+      (n): n is SceneNodeLike => Boolean(n && typeof n.type === 'string' && n.type === 'surfaces:assembly'),
+    )
+    return (
+      (targetLevelId ? allAsm.find((a) => a.parentId === targetLevelId) : undefined) ??
+      allAsm.find((a) => resolveBuildingId(record, a.parentId) === targetBuildingId) ??
+      (targetBuildingId === '__default__' ? allAsm[0] : allAsm.find((a) => resolveBuildingId(record, a.parentId) === '__default__'))
+    )
+  }, [effectiveNodes, raw, targetLevelId, targetBuildingId])
   const effectiveClimateZone: ClimateZone =
     (sceneAssembly?.climateZone as ClimateZone | undefined) ?? uiClimateZone
 
   const audit = useMemo(
-    () => auditSceneSurfaces(effectiveNodes, { climateZone: effectiveClimateZone }),
-    [effectiveNodes, effectiveClimateZone],
+    () => auditSceneSurfaces(effectiveNodes, hasAnySceneAssembly ? {} : { climateZone: effectiveClimateZone }),
+    [effectiveNodes, hasAnySceneAssembly, effectiveClimateZone],
   )
   const schedule = useMemo(
-    () => buildSurfacesSchedule(effectiveNodes, { climateZone: effectiveClimateZone }),
-    [effectiveNodes, effectiveClimateZone],
+    () => buildSurfacesSchedule(effectiveNodes, hasAnySceneAssembly ? {} : { climateZone: effectiveClimateZone }),
+    [effectiveNodes, hasAnySceneAssembly, effectiveClimateZone],
   )
 
   if (!raw) return null

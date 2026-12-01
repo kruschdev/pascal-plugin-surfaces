@@ -26,7 +26,7 @@ import {
   calcTrimMoldingJob,
   calcWallPanelingJob,
 } from './calculators'
-import { extractBuildingSurfaceAnatomy } from './geometry'
+import { extractBuildingSurfaceAnatomy, resolveBuildingId } from './geometry'
 import {
   type EvaluatedSurfaceJob,
   type RecipeOverride,
@@ -36,6 +36,7 @@ import {
 } from './recipes'
 import { computeSiteGradeMetrics, type SiteGradeSpec, sampleWallGradeProfile } from './site-grade'
 import {
+  CLIMATE_ZONE_SPECS,
   type CeilingSystemKind,
   type ClimateZone,
   type CounterApplication,
@@ -48,6 +49,7 @@ import {
   type FlooringInstallMethod,
   type FlooringKind,
   type FlooringPattern,
+  GA214_FINISH_SPECS,
   type GroutKind,
   INSULATION_R_VALUE,
   type InsulationKind,
@@ -195,21 +197,11 @@ function sanitizePolygon2D(raw: unknown): Vec2[] {
   })
 }
 
-function resolveBuildingIdForLevel(
+export function resolveBuildingIdForLevel(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   levelId: string | null | undefined,
 ): string {
-  if (!levelId) return '__default_building__'
-  const visited = new Set<string>()
-  let cur: string | null = levelId
-  while (cur && !visited.has(cur)) {
-    visited.add(cur)
-    const node: SceneNodeLike | undefined = nodes[cur]
-    if (!node) break
-    if (node.type === 'building') return node.id
-    cur = typeof node.parentId === 'string' && node.parentId ? node.parentId : null
-  }
-  return '__default_building__'
+  return resolveBuildingId(nodes, levelId) ?? '__default_building__'
 }
 
 function polyPerimeterFt(poly: readonly Vec2[]): number {
@@ -224,12 +216,18 @@ function polyPerimeterFt(poly: readonly Vec2[]): number {
 }
 
 function readCustomRecipes(all: readonly SceneNodeLike[]): Record<string, SurfaceJobRecipe> {
-  const merged: Record<string, SurfaceJobRecipe> = {}
+  const merged = Object.create(null) as Record<string, SurfaceJobRecipe>
   for (const n of all) {
-    if (n.type !== 'surfaces:assembly') continue
-    const cr = n.customRecipes as Record<string, SurfaceJobRecipe> | undefined
+    if (!n || n.type !== 'surfaces:assembly') continue
+    const cr = n.customRecipes as Record<string, unknown> | undefined
     if (cr && typeof cr === 'object') {
-      Object.assign(merged, cr)
+      for (const [k, rawVal] of Object.entries(cr)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        const v = rawVal as SurfaceJobRecipe | undefined
+        if (v && typeof v === 'object' && typeof v.id === 'string' && Array.isArray(v.rules)) {
+          merged[k] = v
+        }
+      }
     }
   }
   return merged
@@ -240,13 +238,36 @@ export function buildSurfacesSchedule(
   options: SurfacesScheduleOptions = {},
 ): SurfacesSchedule {
   const allNodes = Object.values(nodes)
-  const all = allNodes.filter((n) => n.visible !== false)
-  const asm =
-    all.find((n) => n.type === 'surfaces:assembly') ??
-    allNodes.find((n) => n.type === 'surfaces:assembly')
+  const all = allNodes.filter((n) => n && n.visible !== false)
+  const visibleAssemblies = all.filter((n) => n.type === 'surfaces:assembly')
+  const candidateAssemblies =
+    visibleAssemblies.length > 0 ? visibleAssemblies : allNodes.filter((n) => n && n.type === 'surfaces:assembly')
+  const asm = candidateAssemblies[0]
+  const assemblyByBuilding = new Map<string, SceneNodeLike>()
+  for (const a of candidateAssemblies) {
+    const bId = resolveBuildingId(nodes, a.id) ?? '__default_building__'
+    if (!assemblyByBuilding.has(bId)) assemblyByBuilding.set(bId, a)
+  }
+  const explicitOptionZone =
+    typeof options.climateZone === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, options.climateZone)
+      ? (options.climateZone as ClimateZone)
+      : undefined
+  const rawZone = explicitOptionZone ?? (asm?.climateZone as string | undefined) ?? '4A'
   const climateZone: ClimateZone =
-    options.climateZone ?? ((asm?.climateZone as ClimateZone | undefined) ?? '4A')
-  const laborRateUsd = options.laborRateUsd ?? 65
+    typeof rawZone === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, rawZone)
+      ? (rawZone as ClimateZone)
+      : '4A'
+  const resolveNodeClimateZone = (targetNode: SceneNodeLike): ClimateZone => {
+    if (explicitOptionZone) return explicitOptionZone
+    const bId = resolveBuildingId(nodes, targetNode.id) ?? '__default_building__'
+    const bAsm = assemblyByBuilding.get(bId) ?? asm
+    const z = bAsm?.climateZone
+    return typeof z === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, z) ? (z as ClimateZone) : climateZone
+  }
+  const laborRateUsd =
+    typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd)
+      ? Math.max(0, options.laborRateUsd)
+      : 65
   const customRecipes = readCustomRecipes(allNodes)
 
   const anatomy = extractBuildingSurfaceAnatomy(nodes)
@@ -258,6 +279,14 @@ export function buildSurfacesSchedule(
   const roofSchedule: RoofTakeoffScheduleRow[] = []
 
   const studSpacing: '16oc' | '24oc' = anatomy.crossTrade.studSpacingIn === 24 ? '24oc' : '16oc'
+  const structuralNodes = all.filter((n) => n.type === 'structural:assembly')
+  const resolveNodeStudSpacing = (targetNode: SceneNodeLike): '16oc' | '24oc' => {
+    if (structuralNodes.length === 0) return studSpacing
+    const bId = resolveBuildingId(nodes, targetNode.id)
+    const matched = bId ? structuralNodes.filter((sa) => resolveBuildingId(nodes, sa.id) === bId) : []
+    if (matched.length === 0) return studSpacing
+    return matched.some((sa) => sa.studSpacingIn === 24) ? '24oc' : '16oc'
+  }
 
   // 1. Evaluate `surfaces:wall-finish` nodes
   for (const n of all) {
@@ -330,11 +359,14 @@ export function buildSurfacesSchedule(
       for (let i = 0; i < sortedU.length - 1; i++) {
         const u0 = sortedU[i]!
         const u1 = sortedU[i + 1]!
-        const by0 = Math.max(-4.0, Math.min(hM - 0.15, sampleWallGradeProfile(lenM, rawGradeProfile, u0)))
-        const by1 = Math.max(-4.0, Math.min(hM - 0.15, sampleWallGradeProfile(lenM, rawGradeProfile, u1)))
+        const span = u1 - u0
+        if (span <= 1e-9) continue
+        const eps = Math.min(1e-5, span * 1e-3)
+        const by0 = Math.max(-4.0, Math.min(hM - 0.15, sampleWallGradeProfile(lenM, rawGradeProfile, u0 + eps)))
+        const by1 = Math.max(-4.0, Math.min(hM - 0.15, sampleWallGradeProfile(lenM, rawGradeProfile, u1 - eps)))
         const h0 = Math.max(0, hM - by0)
         const h1 = Math.max(0, hM - by1)
-        grossSqm += 0.5 * (h0 + h1) * (u1 - u0)
+        grossSqm += 0.5 * (h0 + h1) * span
       }
       const rawOpenings: ReadonlyArray<{ startU: number; endU: number; sillYM: number; headYM: number }> = hostWall
         ? hostWall.openings
@@ -392,12 +424,31 @@ export function buildSurfacesSchedule(
     }
     const netSqft = round2(singleFaceNetSqft * faceCount)
     const nodeName = n.name ?? n.id
+    const safePaintCoats =
+      typeof n.paintCoats === 'number' && Number.isFinite(n.paintCoats) && n.paintCoats >= 1
+        ? n.paintCoats
+        : 2
+    const safeDrywallFinishLevel: DrywallFinishLevel =
+      typeof n.drywallFinishLevel === 'number' && Object.hasOwn(GA214_FINISH_SPECS, n.drywallFinishLevel)
+        ? (n.drywallFinishLevel as DrywallFinishLevel)
+        : 4
+    const safeDrywallLayers =
+      typeof n.drywallLayers === 'number' && Number.isFinite(n.drywallLayers) && n.drywallLayers >= 1
+        ? Math.round(n.drywallLayers)
+        : undefined
 
     // Direct custom recipe execution when `customRecipeId` is explicitly bound on the node
     const boundRecipeId = typeof n.customRecipeId === 'string' && n.customRecipeId ? n.customRecipeId : null
     if (boundRecipeId) {
       const customRec = getSurfaceRecipe(boundRecipeId, customRecipes)
       if (customRec) {
+        const gaSpec = GA214_FINISH_SPECS[safeDrywallFinishLevel]
+        const boardKind = (n.drywallBoard as DrywallBoardKind | undefined) ?? 'standard-1/2'
+        const resolvedLayers = safeDrywallLayers ?? (boardKind === 'fire-rated-type-x-5/8' ? 2 : 1)
+        const wallAreaKind = (n.tileAreaKind as TileAreaKind | undefined) ?? 'accent-wall'
+        const wallWetArea =
+          typeof n.includeWaterproofing === 'boolean' ? n.includeWaterproofing : WET_TILE_AREAS.has(wallAreaKind)
+        const wallTexture = (n.drywallTexture as DrywallTexture | undefined) ?? 'smooth'
         evaluatedJobs.push({
           nodeId: n.id,
           nodeName,
@@ -411,7 +462,20 @@ export function buildSurfacesSchedule(
               openingPerimeterLf: round2(openingPerimLf * faceCount),
               cornerCount: 2,
             },
-            ctx: { laborRateUsd },
+            ctx: {
+              climateZone,
+              laborRateUsd,
+              coats: safePaintCoats,
+              layers: resolvedLayers,
+              finishLevel: safeDrywallFinishLevel,
+              finishCompoundMult: gaSpec.compoundMultiplier,
+              finishTapeMult: gaSpec.tapeMultiplier,
+              hasTexture: wallTexture !== 'smooth' && wallTexture !== 'level-5-skim',
+              includePrimer: n.includePrimer !== false,
+              wetArea: wallWetArea,
+              substrateWood: n.substrateWood !== false,
+              needsSealer: Boolean(n.needsSealer),
+            },
             override,
           }),
         })
@@ -419,8 +483,17 @@ export function buildSurfacesSchedule(
       }
     }
 
-    if (side === 'exterior') {
-      const domain = String(n.jobDomain ?? 'siding')
+    const rawWallDomain = String(n.jobDomain ?? (side === 'exterior' ? 'siding' : 'drywall'))
+    const isExteriorWallJob =
+      side === 'exterior' ||
+      (side === 'both' &&
+        (rawWallDomain === 'siding' || rawWallDomain === 'stone-veneer' || rawWallDomain === 'sheathing'))
+
+    if (isExteriorWallJob) {
+      const domain = rawWallDomain
+      const scaledPerimLf = round2(lengthFt * faceCount)
+      const scaledOpeningCount = openingCount * faceCount
+      const scaledOpeningPerimLf = round2(openingPerimLf * faceCount)
       const effectiveWrb: WrbKind =
         (n.wrbKind as WrbKind | undefined) ?? (domain === 'stone-veneer' ? 'grade-d-2layer' : 'tyvek-housewrap')
       const isCladdingDomain = domain === 'siding' || domain === 'stone-veneer'
@@ -429,12 +502,12 @@ export function buildSurfacesSchedule(
           nodeId: n.id,
           nodeName: `${nodeName} — Sheathing & WRB`,
           job: calcSheathingJob({
-            netAreaSqft: singleFaceNetSqft,
+            netAreaSqft: netSqft,
             sheathingKind: (n.sheathingKind as SheathingKind | undefined) ?? 'osb-7/16',
             wrbKind: effectiveWrb,
             application: 'wall',
-            perimeterLf: lengthFt,
-            openingCount,
+            perimeterLf: scaledPerimLf,
+            openingCount: scaledOpeningCount,
             laborRateUsd,
             customRecipes,
           }),
@@ -445,10 +518,10 @@ export function buildSurfacesSchedule(
           nodeId: n.id,
           nodeName,
           job: calcStoneVeneerJob({
-            netAreaSqft: singleFaceNetSqft,
+            netAreaSqft: netSqft,
             veneerKind: (n.stoneVeneerKind as StoneVeneerKind | undefined) ?? 'manufactured-stone-veneer',
-            perimeterLf: lengthFt,
-            cornerCount: round2((heightFt / 8) * 2),
+            perimeterLf: scaledPerimLf,
+            cornerCount: round2((heightFt / 8) * 2 * faceCount),
             substrateWood: true,
             includeGradeDWrb: effectiveWrb === 'grade-d-2layer',
             includeWeepScreed: n.includeWeepScreed !== false,
@@ -469,7 +542,7 @@ export function buildSurfacesSchedule(
             pattern: (n.tilePattern as TilePattern | undefined) ?? 'brick-offset',
             groutKind: (n.groutKind as GroutKind | undefined) ?? 'unsanded',
             substrateWood: n.substrateWood !== false,
-            includeBackerBoard: n.includeBackerBoard !== false,
+            includeBackerBoard: typeof n.includeBackerBoard === 'boolean' ? n.includeBackerBoard : undefined,
             includeWaterproofing: Boolean(n.includeWaterproofing),
             perimeterLf: lengthFt * 2 * faceCount,
             edgeLf: heightFt * 2 * faceCount,
@@ -485,7 +558,7 @@ export function buildSurfacesSchedule(
           job: calcWallPanelingJob({
             netAreaSqft: netSqft,
             panelingKind: (n.panelingKind as WallPanelingKind | undefined) ?? 'shiplap-mdf',
-            perimeterLf: lengthFt * faceCount,
+            perimeterLf: scaledPerimLf,
             laborRateUsd,
             override,
             customRecipes,
@@ -508,8 +581,8 @@ export function buildSurfacesSchedule(
           nodeId: n.id,
           nodeName,
           job: calcTrimMoldingJob({
-            perimeterLf: lengthFt * faceCount,
-            openingPerimeterLf: openingPerimLf,
+            perimeterLf: scaledPerimLf,
+            openingPerimeterLf: scaledOpeningPerimLf,
             trimPackage: (n.trimPackage as TrimPackageKind | undefined) ?? 'craftsman-square',
             laborRateUsd,
             override,
@@ -521,13 +594,13 @@ export function buildSurfacesSchedule(
           nodeId: n.id,
           nodeName,
           job: calcPaintJob({
-            netAreaSqft: singleFaceNetSqft,
+            netAreaSqft: netSqft,
             paintType: (n.paintType as PaintType | undefined) ?? 'exterior-acrylic',
             finish: (n.paintFinish as PaintFinish | undefined) ?? 'satin',
             qualityTier: (n.paintTier as PaintQualityTier | undefined) ?? 'mid-tier',
-            coats: typeof n.paintCoats === 'number' ? n.paintCoats : 2,
+            coats: safePaintCoats,
             includePrimer: n.includePrimer !== false,
-            openingCount,
+            openingCount: scaledOpeningCount,
             laborRateUsd,
             override,
             customRecipes,
@@ -539,13 +612,13 @@ export function buildSurfacesSchedule(
           nodeId: n.id,
           nodeName,
           job: calcSheathingJob({
-            netAreaSqft: singleFaceNetSqft,
+            netAreaSqft: netSqft,
             sheathingKind: (n.sheathingKind as SheathingKind | undefined) ?? 'osb-7/16',
             wrbKind: effectiveWrb,
             includeGradeDPaper: effectiveWrb === 'grade-d-2layer',
             application: 'wall',
-            perimeterLf: lengthFt,
-            openingCount,
+            perimeterLf: scaledPerimLf,
+            openingCount: scaledOpeningCount,
             laborRateUsd,
             override,
             customRecipes,
@@ -556,12 +629,12 @@ export function buildSurfacesSchedule(
           nodeId: n.id,
           nodeName,
           job: calcSidingJob({
-            netAreaSqft: singleFaceNetSqft,
+            netAreaSqft: netSqft,
             sidingKind: (n.sidingKind as SidingKind | undefined) ?? 'fiber-cement-lap',
-            perimeterLf: lengthFt,
-            openingCount,
-            openingPerimeterLf: openingPerimLf,
-            cornerCount: 1,
+            perimeterLf: scaledPerimLf,
+            openingCount: scaledOpeningCount,
+            openingPerimeterLf: scaledOpeningPerimLf,
+            cornerCount: faceCount,
             includeGradeDWrb: effectiveWrb === 'grade-d-2layer',
             laborRateUsd,
             override,
@@ -571,7 +644,7 @@ export function buildSurfacesSchedule(
       }
     } else {
       // Interior wall finish: drywall + optional paint (or standalone paint / tile / stone veneer accent)
-      const domain = String(n.jobDomain ?? 'drywall')
+      const domain = rawWallDomain
       if (domain === 'tiling') {
         const areaKind = (n.tileAreaKind as TileAreaKind | undefined) ?? 'accent-wall'
         evaluatedJobs.push({
@@ -584,8 +657,10 @@ export function buildSurfacesSchedule(
             areaKind,
             pattern: (n.tilePattern as TilePattern | undefined) ?? 'brick-offset',
             groutKind: (n.groutKind as GroutKind | undefined) ?? 'unsanded',
-            substrateWood: Boolean(n.includeBackerBoard) || (WET_TILE_AREAS.has(areaKind) && areaKind !== 'pool-waterline'),
-            includeBackerBoard: n.includeBackerBoard !== false,
+            substrateWood:
+              n.substrateWood !== false &&
+              (Boolean(n.includeBackerBoard) || (WET_TILE_AREAS.has(areaKind) && areaKind !== 'pool-waterline')),
+            includeBackerBoard: typeof n.includeBackerBoard === 'boolean' ? n.includeBackerBoard : undefined,
             includeWaterproofing: Boolean(n.includeWaterproofing),
             perimeterLf: lengthFt * 2 * faceCount,
             edgeLf: heightFt * 2 * faceCount,
@@ -659,7 +734,7 @@ export function buildSurfacesSchedule(
             paintType: (n.paintType as PaintType | undefined) ?? 'interior-latex',
             finish: (n.paintFinish as PaintFinish | undefined) ?? 'eggshell',
             qualityTier: (n.paintTier as PaintQualityTier | undefined) ?? 'mid-tier',
-            coats: typeof n.paintCoats === 'number' ? n.paintCoats : 2,
+            coats: safePaintCoats,
             includePrimer: n.includePrimer !== false,
             trimLf,
             openingCount: openingCount * faceCount,
@@ -676,10 +751,10 @@ export function buildSurfacesSchedule(
             netAreaSqft: netSqft,
             boardKind: (n.drywallBoard as DrywallBoardKind | undefined) ?? 'standard-1/2',
             sheetSize: (n.drywallSheetSize as DrywallSheetSize | undefined) ?? '4x8',
-            finishLevel: ((typeof n.drywallFinishLevel === 'number' ? n.drywallFinishLevel : 4) as DrywallFinishLevel),
+            finishLevel: safeDrywallFinishLevel,
             texture: (n.drywallTexture as DrywallTexture | undefined) ?? 'smooth',
-            studSpacing: (n.studSpacing as '16oc' | '24oc' | undefined) ?? studSpacing,
-            layers: typeof n.drywallLayers === 'number' ? n.drywallLayers : undefined,
+            studSpacing: (n.studSpacing as '16oc' | '24oc' | undefined) ?? resolveNodeStudSpacing(n),
+            layers: safeDrywallLayers,
             corners: 2,
             perimeterLf: lengthFt * faceCount,
             laborRateUsd,
@@ -697,7 +772,7 @@ export function buildSurfacesSchedule(
               paintType: (n.paintType as PaintType | undefined) ?? 'interior-latex',
               finish: (n.paintFinish as PaintFinish | undefined) ?? 'eggshell',
               qualityTier: (n.paintTier as PaintQualityTier | undefined) ?? 'mid-tier',
-              coats: typeof n.paintCoats === 'number' ? n.paintCoats : 2,
+              coats: safePaintCoats,
               includePrimer: n.includePrimer !== false,
               trimLf,
               openingCount: openingCount * faceCount,
@@ -711,6 +786,30 @@ export function buildSurfacesSchedule(
   }
 
   // 2. Evaluate `surfaces:floor-finish` nodes (Flooring / Tiling + optional Ceiling Drywall/Paint)
+  const primaryFloorRoomIds = new Set<string>()
+  const primaryFloorLevelAndNames = new Set<string>()
+  const primaryFloorUnscopedNames = new Set<string>()
+  const primaryFloorAnyNames = new Set<string>()
+  for (const n of all) {
+    if (n.type !== 'surfaces:floor-finish') continue
+    const d = String(n.jobDomain ?? 'flooring')
+    const isPrimaryFloor =
+      d !== 'decking' && d !== 'ceiling' && (d !== 'tiling' || !n.tileAreaKind || n.tileAreaKind === 'floor')
+    if (!isPrimaryFloor) continue
+    if (typeof n.roomId === 'string' && n.roomId) {
+      primaryFloorRoomIds.add(n.roomId)
+    }
+    if (typeof n.roomName === 'string' && n.roomName) {
+      const lower = n.roomName.toLowerCase()
+      primaryFloorAnyNames.add(lower)
+      if (typeof n.parentId === 'string' && n.parentId) {
+        primaryFloorLevelAndNames.add(`${n.parentId}::${lower}`)
+      } else {
+        primaryFloorUnscopedNames.add(lower)
+      }
+    }
+  }
+
   const floorByRoomId = new Map<string, SceneNodeLike>()
   const floorByLevelAndName = new Map<string, SceneNodeLike>()
   const floorByRoomName = new Map<string, SceneNodeLike>()
@@ -727,7 +826,7 @@ export function buildSurfacesSchedule(
     const rawPolyAreaSqm = poly.length >= 3 ? Math.abs(polygonArea2D(poly)) : 0
     const polyAreaSqft = Number.isFinite(rawPolyAreaSqm) ? round2(rawPolyAreaSqm * SQM_TO_SQFT) : 0
     const areaSqft =
-      typeof n.explicitAreaSqft === 'number' && Number.isFinite(n.explicitAreaSqft) && n.explicitAreaSqft > 0
+      typeof n.explicitAreaSqft === 'number' && Number.isFinite(n.explicitAreaSqft) && n.explicitAreaSqft >= 0
         ? n.explicitAreaSqft
         : poly.length >= 3
           ? polyAreaSqft
@@ -737,10 +836,25 @@ export function buildSurfacesSchedule(
     const override = n.recipeOverride as RecipeOverride | undefined
     const nodeName = n.name ?? n.id
 
+    const isShowerSubFloor = domain === 'tiling' && n.tileAreaKind === 'shower-floor'
+    const roomHasPrimaryFloor =
+      isShowerSubFloor &&
+      Boolean(
+        (typeof n.roomId === 'string' && n.roomId && primaryFloorRoomIds.has(n.roomId)) ||
+          (typeof n.roomName === 'string' &&
+            n.roomName &&
+            (typeof n.parentId === 'string' && n.parentId
+              ? primaryFloorLevelAndNames.has(`${n.parentId}::${n.roomName.toLowerCase()}`) ||
+                primaryFloorUnscopedNames.has(n.roomName.toLowerCase())
+              : primaryFloorAnyNames.has(n.roomName.toLowerCase()))),
+      )
     const isRoomFloor =
       domain !== 'decking' &&
       domain !== 'ceiling' &&
-      (domain !== 'tiling' || !n.tileAreaKind || n.tileAreaKind === 'floor' || n.tileAreaKind === 'shower-floor')
+      (domain !== 'tiling' ||
+        !n.tileAreaKind ||
+        n.tileAreaKind === 'floor' ||
+        (isShowerSubFloor && !roomHasPrimaryFloor))
 
     if (isRoomFloor) {
       if (typeof n.roomId === 'string' && n.roomId) {
@@ -781,13 +895,38 @@ export function buildSurfacesSchedule(
     }
 
     if (customRec) {
+      const floorTileAreaKind = (n.tileAreaKind as TileAreaKind | undefined) ?? 'floor'
+      const floorWetArea =
+        typeof n.includeWaterproofing === 'boolean' ? n.includeWaterproofing : WET_TILE_AREAS.has(floorTileAreaKind)
+      const floorKind = (n.flooringKind as FlooringKind | undefined) ?? 'solid-hardwood'
+      const defaultFloorMethod: FlooringInstallMethod =
+        floorKind === 'lvp-click-lock' || floorKind === 'laminate' || floorKind === 'cork'
+          ? 'click-lock'
+          : floorKind === 'engineered-hardwood'
+            ? 'glue-down'
+            : floorKind === 'carpet'
+              ? 'stretch'
+              : floorKind === 'natural-stone-floor'
+                ? 'thinset'
+                : floorKind === 'polished-concrete' || floorKind === 'epoxy-garage-floor'
+                  ? 'coat'
+                  : 'nail-down'
       evaluatedJobs.push({
         nodeId: n.id,
         nodeName,
         job: evaluateSurfaceJob({
           recipe: customRec,
           metrics: { netAreaSqft: areaSqft, perimeterLf: perimLf, doorCount: 1 },
-          ctx: { laborRateUsd },
+          ctx: {
+            climateZone,
+            laborRateUsd,
+            installMethod: (n.installMethod as FlooringInstallMethod | undefined) ?? defaultFloorMethod,
+            needsLeveling: Boolean(n.needsLeveling),
+            substrateConcrete: Boolean(n.substrateConcrete),
+            substrateWood: n.substrateWood !== false,
+            wetArea: floorWetArea,
+            needsSealer: Boolean(n.needsSealer),
+          },
           override,
         }),
       })
@@ -816,7 +955,7 @@ export function buildSurfacesSchedule(
           pattern: (n.tilePattern as TilePattern | undefined) ?? 'brick-offset',
           groutKind: (n.groutKind as GroutKind | undefined) ?? 'sanded',
           substrateWood: n.substrateWood !== false,
-          includeBackerBoard: n.includeBackerBoard !== false,
+          includeBackerBoard: typeof n.includeBackerBoard === 'boolean' ? n.includeBackerBoard : undefined,
           includeWaterproofing: Boolean(n.includeWaterproofing),
           perimeterLf: perimLf,
           laborRateUsd,
@@ -872,7 +1011,7 @@ export function buildSurfacesSchedule(
             boardKind: (n.ceilingDrywallBoard as DrywallBoardKind | undefined) ?? 'standard-1/2',
             sheetSize: '4x12',
             finishLevel: 4,
-            studSpacing,
+            studSpacing: resolveNodeStudSpacing(n),
             corners: 0,
             perimeterLf: perimLf,
             laborRateUsd,
@@ -923,8 +1062,18 @@ export function buildSurfacesSchedule(
     const edgeLf = round2(lenM * METERS_TO_FEET + (n.application === 'island' ? lenM * METERS_TO_FEET + depthM * METERS_TO_FEET * 2 : 0))
     const slabKind = (n.slabKind as StoneSlabKind | undefined) ?? 'granite-polished'
     const thicknessCm: 2 | 3 = n.thicknessCm === 2 ? 2 : 3
+    const appStr = String(n.application ?? 'kitchen-counter')
+    const defaultCutoutCount =
+      appStr === 'kitchen-counter' ||
+      appStr === 'vanity' ||
+      appStr === 'bath-vanity' ||
+      appStr === 'laundry-folding'
+        ? 1
+        : 0
     const cutoutCount =
-      typeof n.cutoutCount === 'number' && Number.isFinite(n.cutoutCount) && n.cutoutCount >= 0 ? n.cutoutCount : 1
+      typeof n.cutoutCount === 'number' && Number.isFinite(n.cutoutCount) && n.cutoutCount >= 0
+        ? n.cutoutCount
+        : defaultCutoutCount
     const overhangIn =
       typeof n.overhangIn === 'number' && Number.isFinite(n.overhangIn) && n.overhangIn >= 0 ? n.overhangIn : 1.5
     const override = n.recipeOverride as RecipeOverride | undefined
@@ -941,11 +1090,23 @@ export function buildSurfacesSchedule(
               cutoutCount,
               overhangEdgeLf: overhangIn >= 6 ? round2(lenM * METERS_TO_FEET) : 0,
             },
-            ctx: { laborRateUsd },
+            ctx: {
+              climateZone,
+              laborRateUsd,
+              isTwoCmSlab: thicknessCm === 2,
+              overhangIn,
+              needsSealer: n.sealed !== false,
+            },
             override,
           })
-          const effWaste = override?.wastePct ?? boundCounterRecipe.defaultWastePct
-          const grossSlabSqft = round2(netSqft * (1 + Math.max(0, effWaste) / 100))
+          const rawDefaultWaste = Number.isFinite(boundCounterRecipe.defaultWastePct)
+            ? Math.max(0, boundCounterRecipe.defaultWastePct)
+            : 0
+          const effWaste =
+            typeof override?.wastePct === 'number' && Number.isFinite(override.wastePct)
+              ? Math.max(0, override.wastePct)
+              : rawDefaultWaste
+          const grossSlabSqft = round2(netSqft * (1 + effWaste / 100))
           return {
             ...ev,
             grossSlabSqft,
@@ -1081,8 +1242,13 @@ export function buildSurfacesSchedule(
     const boundRoofRecipeId = typeof n.customRecipeId === 'string' && n.customRecipeId ? n.customRecipeId : null
     const boundRoofRecipe = boundRoofRecipeId ? getSurfaceRecipe(boundRoofRecipeId, customRecipes) : undefined
 
+    const nodeRoofClimateZone = resolveNodeClimateZone(n)
     const roofJob = boundRoofRecipe
       ? (() => {
+          const requiresIceShield =
+            typeof n.includeIceShield === 'boolean'
+              ? n.includeIceShield
+              : CLIMATE_ZONE_SPECS[nodeRoofClimateZone].requiresIceShield || valleyLf > 0
           const ev = evaluateSurfaceJob({
             recipe: boundRoofRecipe,
             metrics: {
@@ -1096,13 +1262,23 @@ export function buildSurfacesSchedule(
               wallFlashingLf,
               roofPenetrationCount: pipeBootsCount,
             },
-            ctx: { laborRateUsd },
+            ctx: {
+              climateZone: nodeRoofClimateZone,
+              requiresIceShield,
+              laborRateUsd,
+            },
             override,
           })
-          const effWaste = override?.wastePct ?? boundRoofRecipe.defaultWastePct
+          const rawDefaultWaste = Number.isFinite(boundRoofRecipe.defaultWastePct)
+            ? Math.max(0, boundRoofRecipe.defaultWastePct)
+            : 0
+          const effWaste =
+            typeof override?.wastePct === 'number' && Number.isFinite(override.wastePct)
+              ? Math.max(0, override.wastePct)
+              : rawDefaultWaste
           return {
             ...ev,
-            squares: round2((pitchedAreaSqft * (1 + Math.max(0, effWaste) / 100)) / 100),
+            squares: round2((pitchedAreaSqft * (1 + effWaste / 100)) / 100),
           }
         })()
       : calcRoofingJob({
@@ -1110,7 +1286,7 @@ export function buildSurfacesSchedule(
           roofingKind,
           underlaymentKind: (n.underlaymentKind as RoofUnderlaymentKind | undefined) ?? 'synthetic',
           nailPattern: (n.nailPattern as RoofNailPattern | undefined) ?? 'standard-4',
-          climateZone,
+          climateZone: nodeRoofClimateZone,
           eaveLf,
           rakeLf,
           ridgeLf,
@@ -1170,8 +1346,16 @@ export function buildSurfacesSchedule(
   }
 
   // 5. Evaluate Assembly-Level Insulation & Air Sealing (Domain #10 — ClimaCore)
-  const wallInsulKind: InsulationKind = (asm?.wallInsulationKind as InsulationKind | undefined) ?? 'fiberglass-batt-r21'
-  const atticInsulKind: InsulationKind = (asm?.atticInsulationKind as InsulationKind | undefined) ?? 'blown-cellulose-r49'
+  const rawWallInsul = asm?.wallInsulationKind
+  const wallInsulKind: InsulationKind =
+    typeof rawWallInsul === 'string' && Object.hasOwn(INSULATION_R_VALUE, rawWallInsul)
+      ? (rawWallInsul as InsulationKind)
+      : 'fiberglass-batt-r21'
+  const rawAtticInsul = asm?.atticInsulationKind
+  const atticInsulKind: InsulationKind =
+    typeof rawAtticInsul === 'string' && Object.hasOwn(INSULATION_R_VALUE, rawAtticInsul)
+      ? (rawAtticInsul as InsulationKind)
+      : 'blown-cellulose-r49'
   const includeInsulation = asm ? asm.includeInsulation !== false : false
   const vaporBarrier: VaporBarrierKind = (asm?.vaporBarrier as VaporBarrierKind | undefined) ?? 'kraft-faced'
   const extWallSqft = anatomy.totalExteriorWallNetSqft
@@ -1346,7 +1530,12 @@ export function buildSurfacesSchedule(
         ? undefined
         : (roomWalls.find((n) => String(n.jobDomain ?? 'drywall') !== 'paint') ?? roomWalls[0])
       const drywallSpec = drywallWall
-        ? `${String(drywallWall.drywallBoard ?? 'standard-1/2')} (L${String(drywallWall.drywallFinishLevel ?? 4)})`
+        ? (() => {
+            const rawLvl = drywallWall.drywallFinishLevel
+            const safeLvl =
+              typeof rawLvl === 'number' && Object.hasOwn(GA214_FINISH_SPECS, rawLvl) ? rawLvl : 4
+            return `${String(drywallWall.drywallBoard ?? 'standard-1/2')} (L${String(safeLvl)})`
+          })()
         : specialtyWall
           ? (() => {
               const d = String(specialtyWall.jobDomain ?? 'drywall')

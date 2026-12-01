@@ -27,13 +27,39 @@ async function withManagedBrowser(fn: (browser: any) => Promise<void>, opts: { h
   const puppeteer = await import('puppeteer')
   const browser = await puppeteer.default.launch({
     headless: opts.headless ?? true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--enable-webgl', '--ignore-gpu-blocklist'],
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--use-gl=angle',
+      '--use-angle=gl-egl',
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+    ],
   })
+  const killBrowser = () => {
+    try {
+      browser.process()?.kill('SIGKILL')
+    } catch {}
+  }
+  process.on('SIGINT', killBrowser)
+  process.on('SIGTERM', killBrowser)
+  const timeoutMs = opts.timeoutMs ?? 180_000
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await fn(browser)
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        killBrowser()
+        reject(new Error(`Browser session timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+    })
+    return await Promise.race([fn(browser), timeoutPromise])
   } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    process.off('SIGINT', killBrowser)
+    process.off('SIGTERM', killBrowser)
     await browser.close().catch(() => {})
-    browser.process()?.kill('SIGKILL')
+    killBrowser()
   }
 }
 import { planSurfacesAutoPopulate } from '../src/surfaces/autopopulate'
@@ -85,6 +111,38 @@ function imgDataUri(filePath: string): string {
 
 function fmtUsd(v: number): string {
   return `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+function escapeHtml(v: unknown): string {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function resolveSafeStaticFile(baseDir: string, rawRelPath: string): string | null {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(rawRelPath)
+  } catch {
+    return null
+  }
+  const resolvedBase = path.resolve(baseDir)
+  const full = path.resolve(resolvedBase, decoded.replace(/^\/+/, ''))
+  if (full !== resolvedBase && !full.startsWith(`${resolvedBase}${path.sep}`)) {
+    return null
+  }
+  try {
+    return fs.statSync(full).isFile() ? full : null
+  } catch {
+    return null
+  }
+}
+
+function formatFfmpegConcatLine(filePath: string): string {
+  return `file '${filePath.replace(/'/g, "'\\''")}'`
 }
 
 // ── 1. Run the REAL live Surfaces Engine on a full modern residence for Scenes 5 & 6 ──
@@ -281,6 +339,7 @@ function buildLiveDemoData() {
 
 // ── 2. HTML Templates for Overlays, Live Dashboards & WebGL 3D Turntables ──
 function badgeHtml(opts: { pill: string; color: string; title: string; sub: string; chips?: string[]; topCenter?: boolean }) {
+  const safeColor = opts.color.replace(/[^#a-zA-Z0-9(),.%-\s]/g, '')
   if (opts.topCenter) {
     return `<!doctype html>
 <html>
@@ -295,15 +354,15 @@ function badgeHtml(opts: { pill: string; color: string; title: string; sub: stri
     position: absolute; top: 4px; left: 54%; transform: translateX(-50%);
     display: flex; align-items: center; gap: 10px;
     background: rgba(8, 12, 22, 0.94);
-    border: 1px solid ${opts.color}66;
+    border: 1px solid ${safeColor}66;
     border-radius: 999px;
     padding: 5px 14px 5px 8px;
     box-shadow: 0 6px 18px rgba(0,0,0,0.65);
     white-space: nowrap;
   }
   .pill {
-    background: ${opts.color}28; color: ${opts.color};
-    border: 1px solid ${opts.color}77;
+    background: ${safeColor}28; color: ${safeColor};
+    border: 1px solid ${safeColor}77;
     font-size: 10px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;
     padding: 3px 9px; border-radius: 999px;
   }
@@ -313,9 +372,9 @@ function badgeHtml(opts: { pill: string; color: string; title: string; sub: stri
 </head>
 <body>
   <div class="topwrap">
-    <div class="pill">${opts.pill}</div>
-    <div class="title">${opts.title}</div>
-    <div class="sub">${opts.sub}</div>
+    <div class="pill">${escapeHtml(opts.pill)}</div>
+    <div class="title">${escapeHtml(opts.title)}</div>
+    <div class="sub">${escapeHtml(opts.sub)}</div>
   </div>
 </body>
 </html>`
@@ -337,15 +396,15 @@ function badgeHtml(opts: { pill: string; color: string; title: string; sub: stri
     display: flex; align-items: center; gap: 12px;
     background: rgba(8, 12, 22, 0.94);
     border: 1px solid rgba(255,255,255,0.16);
-    border-left: 4px solid ${opts.color};
+    border-left: 4px solid ${safeColor};
     border-radius: 10px;
     padding: 8px 14px;
     box-shadow: 0 10px 24px rgba(0,0,0,0.68);
   }
   .pill {
-    background: ${opts.color}24;
-    color: ${opts.color};
-    border: 1px solid ${opts.color}66;
+    background: ${safeColor}24;
+    color: ${safeColor};
+    border: 1px solid ${safeColor}66;
     font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;
     padding: 4px 9px; border-radius: 999px; white-space: nowrap;
   }
@@ -355,7 +414,7 @@ function badgeHtml(opts: { pill: string; color: string; title: string; sub: stri
   .chips { display: flex; gap: 6px; flex-wrap: nowrap; }
   .chip {
     background: rgba(8, 12, 22, 0.92);
-    border: 1px solid ${opts.color}55;
+    border: 1px solid ${safeColor}55;
     color: #e2e8f0; font-size: 10.5px; font-weight: 700;
     padding: 3px 9px; border-radius: 7px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.5);
@@ -364,12 +423,12 @@ function badgeHtml(opts: { pill: string; color: string; title: string; sub: stri
 </head>
 <body>
   <div class="wrap">
-    ${opts.chips?.length ? `<div class="chips">${opts.chips.map((c) => `<div class="chip">${c}</div>`).join('')}</div>` : ''}
+    ${opts.chips?.length ? `<div class="chips">${opts.chips.map((c) => `<div class="chip">${escapeHtml(c)}</div>`).join('')}</div>` : ''}
     <div class="bar">
-      <div class="pill">${opts.pill}</div>
+      <div class="pill">${escapeHtml(opts.pill)}</div>
       <div class="copy">
-        <div class="title">${opts.title}</div>
-        <div class="sub">${opts.sub}</div>
+        <div class="title">${escapeHtml(opts.title)}</div>
+        <div class="sub">${escapeHtml(opts.sub)}</div>
       </div>
     </div>
   </div>
@@ -440,8 +499,8 @@ function domainsMatrixHtml(data: ReturnType<typeof buildLiveDemoData>) {
         <div class="bar" style="background:${c}"></div>
         <div>
           <div class="num">DOMAIN ${String(idx + 1).padStart(2, '0')}</div>
-          <div class="name">${DOMAIN_LABELS[dom]}</div>
-          <div class="desc">${highlights[dom]}</div>
+          <div class="name">${escapeHtml(DOMAIN_LABELS[dom])}</div>
+          <div class="desc">${escapeHtml(highlights[dom])}</div>
         </div>
         <div class="foot">
           <span>${data.recipeByDomain[dom] || 1} recipe${(data.recipeByDomain[dom] || 1) > 1 ? 's' : ''}</span>
@@ -519,11 +578,11 @@ function liveBomDashboardHtml(data: ReturnType<typeof buildLiveDemoData>) {
         ${topItems
           .map(
             (it) => `<tr>
-          <td><span class="dom">${it.domain}</span></td>
-          <td class="sku">${it.skuId}</td>
-          <td>${it.item}</td>
-          <td class="num"><strong>${it.quantity}</strong></td>
-          <td>${it.unit}</td>
+          <td><span class="dom">${escapeHtml(it.domain)}</span></td>
+          <td class="sku">${escapeHtml(it.skuId)}</td>
+          <td>${escapeHtml(it.item)}</td>
+          <td class="num"><strong>${escapeHtml(it.quantity)}</strong></td>
+          <td>${escapeHtml(it.unit)}</td>
           <td class="num">${fmtUsd(it.materialUsd)}</td>
           <td class="num">${it.laborHours.toFixed(1)}</td>
           <td class="num"><strong>${fmtUsd(it.totalUsd)}</strong></td>
@@ -591,10 +650,10 @@ function codeAuditDashboardHtml(data: ReturnType<typeof buildLiveDemoData>) {
       ${findings
         .map(
           (f) => `<div class="rule">
-        <div class="sev ${f.severity}">${f.severity}</div>
+        <div class="sev ${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</div>
         <div>
-          <div class="rc">${f.codeRef} · ${f.ruleId}</div>
-          <div class="rt">${f.title}</div>
+          <div class="rc">${escapeHtml(f.codeRef)} · ${escapeHtml(f.ruleId)}</div>
+          <div class="rt">${escapeHtml(f.title)}</div>
         </div>
       </div>`,
         )
@@ -732,8 +791,8 @@ function webglShowcaseHtml(config: {
 </head>
 <body>
   <div class="hdr">
-    <h1>${config.title}</h1>
-    <span>${config.subtitle}</span>
+    <h1>${escapeHtml(config.title)}</h1>
+    <span>${escapeHtml(config.subtitle)}</span>
   </div>
   <div id="grid" class="grid"></div>
   <script type="module">
@@ -741,7 +800,7 @@ function webglShowcaseHtml(config: {
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-    const items = ${JSON.stringify(config.items)};
+    const items = ${JSON.stringify(config.items).replace(/<\//g, '<\\/')};
     const grid = document.getElementById('grid');
 
     // Single shared WebGLRenderer renders into per-card 2D canvases (zero WebGL context limit risk!)
@@ -863,22 +922,23 @@ const threeDir = path.join(ROOT_DIR, 'node_modules', 'three')
 let activeWebglHtml = ''
 const server = Bun.serve({
   port: 0,
+  hostname: '127.0.0.1',
   fetch(req) {
     const url = new URL(req.url)
     if (url.pathname === '/scene.html') {
       return new Response(activeWebglHtml, { headers: { 'content-type': 'text/html; charset=utf-8' } })
     }
     if (url.pathname.startsWith('/three/')) {
-      const p = path.join(threeDir, url.pathname.slice('/three/'.length))
-      if (fs.existsSync(p)) return new Response(Bun.file(p), { headers: { 'content-type': 'application/javascript' } })
+      const p = resolveSafeStaticFile(threeDir, url.pathname.slice('/three/'.length))
+      if (p) return new Response(Bun.file(p), { headers: { 'content-type': 'application/javascript' } })
     }
     if (url.pathname.startsWith('/cad/')) {
-      const p = path.join(CAD_DIR, url.pathname.slice('/cad/'.length))
-      if (fs.existsSync(p)) return new Response(Bun.file(p), { headers: { 'content-type': 'model/gltf-binary' } })
+      const p = resolveSafeStaticFile(CAD_DIR, url.pathname.slice('/cad/'.length))
+      if (p) return new Response(Bun.file(p), { headers: { 'content-type': 'model/gltf-binary' } })
     }
     if (url.pathname.startsWith('/brep/')) {
-      const p = path.join(BREP_DIR, url.pathname.slice('/brep/'.length))
-      if (fs.existsSync(p)) return new Response(Bun.file(p), { headers: { 'content-type': 'model/gltf-binary' } })
+      const p = resolveSafeStaticFile(BREP_DIR, url.pathname.slice('/brep/'.length))
+      if (p) return new Response(Bun.file(p), { headers: { 'content-type': 'model/gltf-binary' } })
     }
     return new Response('Not found', { status: 404 })
   },
@@ -1166,7 +1226,7 @@ function makeHorizontalPanClip(imgPath: string, outPath: string, durationSec: nu
 
 function concatVideoParts(parts: string[], outPath: string) {
   const listFile = `${outPath}.txt`
-  fs.writeFileSync(listFile, parts.map((p) => `file '${p}'`).join('\n') + '\n')
+  fs.writeFileSync(listFile, parts.map(formatFfmpegConcatLine).join('\n') + '\n')
   runFfmpeg(['-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', outPath], `concat ${path.basename(outPath)}`)
 }
 
@@ -1283,7 +1343,7 @@ muxSegment(v7, path.join(AUDIO_DIR, '07_outro.wav'), m7, OUTRO_PAD)
 
 // Final concatenation into faststart broadcast MP4
 const finalList = path.join(WORK_DIR, 'final_concat.txt')
-fs.writeFileSync(finalList, [m1, m1b, m2, m3, m4, m5, m6, m7].map((p) => `file '${p}'`).join('\n') + '\n')
+fs.writeFileSync(finalList, [m1, m1b, m2, m3, m4, m5, m6, m7].map(formatFfmpegConcatLine).join('\n') + '\n')
 runFfmpeg(
   ['-f', 'concat', '-safe', '0', '-i', finalList, '-c', 'copy', '-movflags', '+faststart', OUT_MP4],
   'assemble final launch demo MP4',

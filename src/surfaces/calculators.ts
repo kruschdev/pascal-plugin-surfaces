@@ -18,6 +18,7 @@ import {
   type RecipeOverride,
   type SurfaceJobRecipe,
   evaluateSurfaceJob,
+  getSurfaceRecipe,
 } from './recipes'
 import {
   CLIMATE_ZONE_SPECS,
@@ -76,6 +77,13 @@ export type SharedCalcOptions = {
   readonly customSkus?: Readonly<Record<string, MaterialSku>>
 }
 
+function resolveRecipe(
+  recipeId: string,
+  customRecipes?: Readonly<Record<string, SurfaceJobRecipe>>,
+): SurfaceJobRecipe {
+  return getSurfaceRecipe(recipeId, customRecipes) ?? BUILTIN_SURFACE_RECIPES[recipeId]!
+}
+
 function mergeOverride(basePatches: readonly MaterialRulePatch[], user?: RecipeOverride, defaultWastePct?: number): RecipeOverride {
   const byId = new Map<string, MaterialRulePatch>()
   for (const p of basePatches) {
@@ -88,8 +96,14 @@ function mergeOverride(basePatches: readonly MaterialRulePatch[], user?: RecipeO
     const prev = byId.get(p.ruleId)
     byId.set(p.ruleId, prev ? { ...prev, ...p } : p)
   }
+  const safeWaste =
+    typeof user?.wastePct === 'number' && Number.isFinite(user.wastePct)
+      ? Math.max(0, user.wastePct)
+      : typeof defaultWastePct === 'number' && Number.isFinite(defaultWastePct)
+        ? Math.max(0, defaultWastePct)
+        : undefined
   return {
-    wastePct: typeof user?.wastePct === 'number' && Number.isFinite(user.wastePct) ? user.wastePct : defaultWastePct,
+    wastePct: safeWaste,
     rulePatches: [...byId.values()],
     extraRules: Array.isArray(user?.extraRules) ? user.extraRules : undefined,
   }
@@ -131,10 +145,19 @@ export function calcDrywallJob(input: DrywallJobInput): EvaluatedSurfaceJob & {
 } {
   const boardKind = input.boardKind ?? 'standard-1/2'
   const sheetSize = input.sheetSize ?? '4x8'
-  const finishLevel: DrywallFinishLevel = input.finishLevel ?? 4
+  const rawFinishLevel = input.finishLevel ?? 4
+  const finishLevel: DrywallFinishLevel =
+    typeof rawFinishLevel === 'number' && Object.hasOwn(GA214_FINISH_SPECS, rawFinishLevel)
+      ? (rawFinishLevel as DrywallFinishLevel)
+      : 4
   const texture: DrywallTexture = input.texture ?? 'smooth'
-  const studSpacing = input.studSpacing ?? '16oc'
-  const layers = input.layers ?? (boardKind === 'fire-rated-type-x-5/8' ? 2 : 1)
+  const studSpacing: '16oc' | '24oc' = input.studSpacing === '24oc' ? '24oc' : '16oc'
+  const layers =
+    typeof input.layers === 'number' && Number.isFinite(input.layers)
+      ? Math.max(1, Math.round(input.layers))
+      : boardKind === 'fire-rated-type-x-5/8'
+        ? 2
+        : 1
   const ga = GA214_FINISH_SPECS[finishLevel]
 
   const recipeId =
@@ -145,13 +168,13 @@ export function calcDrywallJob(input: DrywallJobInput): EvaluatedSurfaceJob & {
         : boardKind === 'soundproof-5/8'
           ? 'drywall:soundproof-acoustic'
           : 'drywall:standard-interior'
-  const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
+  const recipe = resolveRecipe(recipeId, input.customRecipes)
 
   const patches: MaterialRulePatch[] = [
     { ruleId: 'sheets', skuId: drywallSheetSku(boardKind, sheetSize) },
     {
       ruleId: 'screws',
-      skuId: boardKind.includes('5/8') ? 'dw-screws-162-lb' : 'dw-screws-125-lb',
+      skuId: typeof boardKind === 'string' && boardKind.includes('5/8') ? 'dw-screws-162-lb' : 'dw-screws-125-lb',
       factor: DRYWALL_SCREWS_PER_SHEET[studSpacing],
     },
   ]
@@ -223,30 +246,50 @@ export function calcPaintJob(input: PaintJobInput): EvaluatedSurfaceJob & {
   readonly primerGallons: number
   readonly coverageSqftPerGal: number
 } {
-  const paintType = input.paintType ?? 'interior-latex'
+  const paintType = typeof input.paintType === 'string' ? input.paintType : 'interior-latex'
   const isPrimerOnly = paintType.startsWith('primer-')
-  const finish: PaintFinish = input.finish ?? (input.isCeiling ? 'flat' : 'eggshell')
-  const coats = input.coats ?? (input.isCeiling || isPrimerOnly ? 1 : 2)
+  const defaultFinish: PaintFinish = input.isCeiling ? 'flat' : 'eggshell'
+  const finish: PaintFinish =
+    typeof input.finish === 'string' && Object.hasOwn(PAINT_COVERAGE_SQFT_PER_GAL, input.finish)
+      ? input.finish
+      : defaultFinish
+  const defaultCoats = input.isCeiling || isPrimerOnly ? 1 : 2
+  const coats =
+    typeof input.coats === 'number' && Number.isFinite(input.coats)
+      ? Math.max(1, input.coats)
+      : defaultCoats
   const includePrimer = isPrimerOnly ? false : (input.includePrimer ?? true)
-  const tier = input.qualityTier ?? 'mid-tier'
+  const tier: PaintQualityTier =
+    typeof input.qualityTier === 'string' && Object.hasOwn(PAINT_TIER_PRICE_MULTIPLIER, input.qualityTier)
+      ? input.qualityTier
+      : 'mid-tier'
   const isExterior = paintType === 'exterior-acrylic' || paintType === 'elastomeric-stucco'
   const recipeId = isExterior ? 'paint:exterior-acrylic-system' : 'paint:interior-wall-system'
-  const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
+  const recipe = resolveRecipe(recipeId, input.customRecipes)
 
   const coverage =
     paintType === 'elastomeric-stucco'
       ? 120
-      : paintType === 'epoxy-2part'
-        ? 250
-        : paintType === 'limewash-mineral'
-          ? 300
-          : PAINT_COVERAGE_SQFT_PER_GAL[finish]
+      : paintType === 'enamel-alkyd-urethane'
+        ? 150
+        : paintType === 'epoxy-2part'
+          ? 250
+          : paintType === 'limewash-mineral' ||
+              paintType === 'primer-stain-blocking' ||
+              paintType === 'primer-masonry-bonding'
+            ? 300
+            : paintType === 'primer-pva' || paintType === 'wood-stain-poly'
+              ? 350
+              : (PAINT_COVERAGE_SQFT_PER_GAL[finish] ?? 375)
 
   const patches: MaterialRulePatch[] = [
     { ruleId: 'topcoat', skuId: paintTopcoatSku(paintType, Boolean(input.isCeiling), finish), coverageOverride: coverage },
   ]
   if (paintType === 'elastomeric-stucco' || paintType === 'limewash-mineral') {
     patches.push({ ruleId: 'primer', skuId: 'pt-primer-masonry' })
+  }
+  if (isPrimerOnly) {
+    patches.push({ ruleId: 'trim-enamel', disabled: true })
   }
 
   const evaluated = evaluateSurfaceJob({
@@ -270,8 +313,8 @@ export function calcPaintJob(input: PaintJobInput): EvaluatedSurfaceJob & {
   const primerLine = evaluated.lines.find((l) => l.ruleId === 'primer')
   return {
     ...evaluated,
-    paintGallons: topLine?.quantity ?? 0,
-    primerGallons: primerLine?.quantity ?? 0,
+    paintGallons: isPrimerOnly ? 0 : (topLine?.quantity ?? 0),
+    primerGallons: isPrimerOnly ? (topLine?.quantity ?? 0) : (primerLine?.quantity ?? 0),
     coverageSqftPerGal: coverage,
   }
 }
@@ -312,16 +355,21 @@ function insulationSkuFor(kind: InsulationKind, studSpacing: '16oc' | '24oc'): {
     case 'spray-foam-open-cell': return { skuId: 'ins-spray-open-1000bf', recipeId: 'insulation:spray-foam-rim-envelope' }
     case 'rigid-foam-xps-r10': return { skuId: 'ins-rigid-xps-2in', recipeId: 'insulation:wall-cavity-batt' }
     case 'rigid-foam-polyiso-r13': return { skuId: 'ins-rigid-polyiso-2in', recipeId: 'insulation:wall-cavity-batt' }
+    default: return { skuId: is24 ? 'ins-batt-r19-23' : 'ins-batt-r19-15', recipeId: 'insulation:wall-cavity-batt' }
   }
 }
 
 export function calcInsulationJob(input: InsulationJobInput): EvaluatedSurfaceJob & {
   readonly rValue: number
 } {
-  const kind = input.insulationKind ?? 'fiberglass-batt-r19'
+  const rawKind = input.insulationKind ?? 'fiberglass-batt-r19'
+  const kind: InsulationKind =
+    typeof rawKind === 'string' && Object.hasOwn(INSULATION_R_VALUE, rawKind)
+      ? rawKind
+      : 'fiberglass-batt-r19'
   const studSpacing = input.studSpacing ?? '16oc'
   const mapped = insulationSkuFor(kind, studSpacing)
-  const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
+  const recipe = resolveRecipe(mapped.recipeId, input.customRecipes)
 
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const patches: MaterialRulePatch[] = []
@@ -358,7 +406,7 @@ export function calcInsulationJob(input: InsulationJobInput): EvaluatedSurfaceJo
 
   return {
     ...evaluated,
-    rValue: INSULATION_R_VALUE[kind],
+    rValue: Object.hasOwn(INSULATION_R_VALUE, kind) ? INSULATION_R_VALUE[kind] : 19,
   }
 }
 
@@ -394,16 +442,19 @@ export function calcSheathingJob(input: SheathingJobInput): EvaluatedSurfaceJob 
   readonly sheets: number
 } {
   const application = input.application ?? 'wall'
-  const sheathingKind =
-    input.sheathingKind ??
-    (application === 'roof' ? 'osb-5/8' : application === 'subfloor' ? 'osb-23/32-tg' : 'osb-7/16')
+  const fallbackKind: SheathingKind =
+    application === 'roof' ? 'osb-5/8' : application === 'subfloor' ? 'osb-23/32-tg' : 'osb-7/16'
+  const sheathingKind: SheathingKind =
+    typeof input.sheathingKind === 'string' && Object.hasOwn(SHEATHING_SKU_MAP, input.sheathingKind)
+      ? input.sheathingKind
+      : fallbackKind
   const recipeId =
     application === 'roof'
       ? 'sheathing:roof-deck'
       : application === 'subfloor'
         ? 'sheathing:subfloor-tg'
         : 'sheathing:exterior-wall-wrb'
-  const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
+  const recipe = resolveRecipe(recipeId, input.customRecipes)
 
   const patches: MaterialRulePatch[] = [{ ruleId: 'sheets', skuId: SHEATHING_SKU_MAP[sheathingKind] }]
   const isZip = sheathingKind === 'zip-system-7/16' || sheathingKind === 'zip-system-r-sheathing'
@@ -472,7 +523,10 @@ const SIDING_SKU_MAP: Readonly<Record<SidingKind, string>> = {
 }
 
 export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {
-  const sidingKind = input.sidingKind ?? 'fiber-cement-lap'
+  const sidingKind: SidingKind =
+    typeof input.sidingKind === 'string' && Object.hasOwn(SIDING_SKU_MAP, input.sidingKind)
+      ? input.sidingKind
+      : 'fiber-cement-lap'
   if (sidingKind === 'brick-veneer') {
     return calcStoneVeneerJob({
       netAreaSqft: input.netAreaSqft,
@@ -496,7 +550,7 @@ export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {
         : sidingKind === 'architectural-concrete'
           ? 'siding:architectural-concrete'
           : 'siding:fiber-cement-lap'
-  const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
+  const recipe = resolveRecipe(recipeId, input.customRecipes)
 
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const patches: MaterialRulePatch[] = [{ ruleId: 'siding', skuId: SIDING_SKU_MAP[sidingKind] }]
@@ -561,9 +615,12 @@ const VENEER_SPEC_MAP: Readonly<Record<StoneVeneerKind, { skuId: string; factor:
 }
 
 export function calcStoneVeneerJob(input: StoneVeneerJobInput): EvaluatedSurfaceJob {
-  const kind = input.veneerKind ?? 'manufactured-stone-veneer'
+  const kind: StoneVeneerKind =
+    typeof input.veneerKind === 'string' && Object.hasOwn(VENEER_SPEC_MAP, input.veneerKind)
+      ? input.veneerKind
+      : 'manufactured-stone-veneer'
   const spec = VENEER_SPEC_MAP[kind]
-  const recipe = input.customRecipes?.[spec.recipeId] ?? BUILTIN_SURFACE_RECIPES[spec.recipeId]!
+  const recipe = resolveRecipe(spec.recipeId, input.customRecipes)
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
 
   const patches: MaterialRulePatch[] = [
@@ -641,11 +698,17 @@ export function calcStoneSlabJob(input: StoneSlabJobInput): EvaluatedSurfaceJob 
   readonly rawSlabsNeeded: number
   readonly grossSlabSqft: number
 } {
-  const slabKind = input.slabKind ?? 'granite-polished'
+  const slabKind: StoneSlabKind =
+    typeof input.slabKind === 'string' && Object.hasOwn(SLAB_SKU_MAP, input.slabKind)
+      ? input.slabKind
+      : 'granite-polished'
   const spec = SLAB_SKU_MAP[slabKind]
   const recipeId = spec.isMarble ? 'stone-slab:marble-surface' : 'stone-slab:granite-counter'
-  const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
-  const edgeProfile = input.edgeProfile ?? 'eased'
+  const recipe = resolveRecipe(recipeId, input.customRecipes)
+  const edgeProfile: CounterEdgeProfile =
+    typeof input.edgeProfile === 'string' && Object.hasOwn(EDGE_PROFILE_PRICE_USD, input.edgeProfile)
+      ? input.edgeProfile
+      : 'eased'
 
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const applySealer = input.sealed !== undefined ? input.sealed && spec.needsSealer : spec.needsSealer
@@ -724,7 +787,10 @@ const FLOORING_SKU_MAP: Readonly<Record<FlooringKind, { skuId: string; recipeId:
 export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & {
   readonly effectiveWastePct: number
 } {
-  const kind = input.flooringKind ?? 'lvp-click-lock'
+  const kind: FlooringKind =
+    typeof input.flooringKind === 'string' && Object.hasOwn(FLOORING_SKU_MAP, input.flooringKind)
+      ? input.flooringKind
+      : 'lvp-click-lock'
   const mapped = FLOORING_SKU_MAP[kind]
   const rawMethod = input.installMethod ?? mapped.defaultMethod
   const method: FlooringInstallMethod =
@@ -733,9 +799,12 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
       : kind === 'natural-stone-floor' && rawMethod !== 'glue-down' && rawMethod !== 'thinset'
         ? 'thinset'
         : rawMethod
-  const pattern = input.pattern ?? 'straight'
+  const pattern: FlooringPattern =
+    typeof input.pattern === 'string' && Object.hasOwn(FLOORING_PATTERN_WASTE_MULT, input.pattern)
+      ? input.pattern
+      : 'straight'
   const patternMult = mapped.recipeId === 'flooring:carpet-pad' ? 1 : FLOORING_PATTERN_WASTE_MULT[pattern]
-  const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
+  const recipe = resolveRecipe(mapped.recipeId, input.customRecipes)
 
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const patches: MaterialRulePatch[] = []
@@ -760,7 +829,14 @@ export function calcFlooringJob(input: FlooringJobInput): EvaluatedSurfaceJob & 
     }
   }
 
-  const baseWaste = Math.max(0, input.override?.wastePct ?? input.wastePct ?? recipe.defaultWastePct)
+  const rawDefaultWaste = Number.isFinite(recipe.defaultWastePct) ? Math.max(0, recipe.defaultWastePct) : 0
+  const rawBaseWaste =
+    typeof input.override?.wastePct === 'number' && Number.isFinite(input.override.wastePct)
+      ? input.override.wastePct
+      : typeof input.wastePct === 'number' && Number.isFinite(input.wastePct)
+        ? input.wastePct
+        : rawDefaultWaste
+  const baseWaste = Math.max(0, rawBaseWaste)
   const effectiveWastePct = round2(baseWaste * patternMult)
 
   const evaluated = evaluateSurfaceJob({
@@ -825,8 +901,14 @@ const GROUT_SKU_MAP: Readonly<Record<GroutKind, string>> = {
 }
 
 export function calcTilingJob(input: TilingJobInput): EvaluatedSurfaceJob {
-  const mat = input.tileMaterial ?? 'porcelain'
-  const size = input.tileSize ?? '12x24'
+  const mat: TileMaterialKind =
+    typeof input.tileMaterial === 'string' && Object.hasOwn(TILE_MATERIAL_SKU, input.tileMaterial)
+      ? input.tileMaterial
+      : 'porcelain'
+  const size: TileSizeKind =
+    typeof input.tileSize === 'string' && Object.hasOwn(THINSET_SQFT_PER_50LB_BAG, input.tileSize)
+      ? input.tileSize
+      : '12x24'
   const areaKind = input.areaKind ?? 'floor'
   const pattern = input.pattern ?? 'brick-offset'
   const matSpec = TILE_MATERIAL_SKU[mat]
@@ -839,13 +921,12 @@ export function calcTilingJob(input: TilingJobInput): EvaluatedSurfaceJob {
       : fallbackPerim
 
   if (areaKind === 'pool-waterline') {
-    const poolRecipe =
-      input.customRecipes?.['tiling:pool-surfaces'] ?? BUILTIN_SURFACE_RECIPES['tiling:pool-surfaces']!
+    const poolRecipe = resolveRecipe('tiling:pool-surfaces', input.customRecipes)
     const poolPatches: MaterialRulePatch[] = []
-    if (input.tileMaterial && input.tileMaterial !== 'glass-mosaic') {
+    if (input.tileMaterial && mat !== 'glass-mosaic') {
       poolPatches.push({ ruleId: 'waterline-tile', skuId: matSpec.skuId })
     }
-    if (input.groutKind) {
+    if (typeof input.groutKind === 'string' && Object.hasOwn(GROUT_SKU_MAP, input.groutKind)) {
       poolPatches.push({ ruleId: 'grout', skuId: GROUT_SKU_MAP[input.groutKind] })
     }
     return evaluateSurfaceJob({
@@ -864,8 +945,16 @@ export function calcTilingJob(input: TilingJobInput): EvaluatedSurfaceJob {
     })
   }
 
-  const groutKind: GroutKind = input.groutKind ?? (matSpec.isNaturalStone ? 'unsanded' : areaKind === 'shower-floor' ? 'epoxy' : 'sanded')
-  const recipe = input.customRecipes?.['tiling:porcelain-floor-wet'] ?? BUILTIN_SURFACE_RECIPES['tiling:porcelain-floor-wet']!
+  const defaultGrout: GroutKind = matSpec.isNaturalStone
+    ? 'unsanded'
+    : areaKind === 'shower-floor'
+      ? 'epoxy'
+      : 'sanded'
+  const groutKind: GroutKind =
+    typeof input.groutKind === 'string' && Object.hasOwn(GROUT_SKU_MAP, input.groutKind)
+      ? input.groutKind
+      : defaultGrout
+  const recipe = resolveRecipe('tiling:porcelain-floor-wet', input.customRecipes)
 
   const patternWasteMult =
     pattern === 'herringbone' || pattern === 'chevron' ? 1.4 : pattern === 'diagonal' || pattern === 'versailles' ? 1.25 : 1.0
@@ -876,11 +965,14 @@ export function calcTilingJob(input: TilingJobInput): EvaluatedSurfaceJob {
     { ruleId: 'grout', skuId: GROUT_SKU_MAP[groutKind], coverageOverride: GROUT_SQFT_PER_25LB_BAG[groutKind] },
   ]
 
-  const explicitBacker = input.includeBackerBoard === true && input.substrateWood !== false
+  const isHorizontalFloor = areaKind === 'floor' || areaKind === 'shower-floor'
+  const isWetWallSurround = WET_TILE_AREAS.has(areaKind) && !isHorizontalFloor
+  const explicitBacker = input.includeBackerBoard === true && !(isHorizontalFloor && input.substrateWood === false)
   const needsBacker =
     explicitBacker ||
-    Boolean(input.substrateWood ?? (areaKind === 'floor' || areaKind === 'shower-floor')) ||
-    WET_TILE_AREAS.has(areaKind)
+    (isHorizontalFloor
+      ? (input.substrateWood ?? true)
+      : (isWetWallSurround && input.substrateWood !== false) || Boolean(input.substrateWood))
 
   return evaluateSurfaceJob({
     recipe,
@@ -945,10 +1037,18 @@ const ROOFING_SKU_MAP: Readonly<Record<RoofingKind, { skuId: string; recipeId: s
 export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
   readonly squares: number
 } {
-  const kind = input.roofingKind ?? 'asphalt-architectural'
+  const kind: RoofingKind =
+    typeof input.roofingKind === 'string' && Object.hasOwn(ROOFING_SKU_MAP, input.roofingKind)
+      ? input.roofingKind
+      : 'asphalt-architectural'
   const mapped = ROOFING_SKU_MAP[kind]
-  const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
-  const zoneSpec = CLIMATE_ZONE_SPECS[input.climateZone ?? '4A']
+  const recipe = resolveRecipe(mapped.recipeId, input.customRecipes)
+  const rawZone = input.climateZone ?? '4A'
+  const climateZone: ClimateZone =
+    typeof rawZone === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, rawZone)
+      ? (rawZone as ClimateZone)
+      : '4A'
+  const zoneSpec = CLIMATE_ZONE_SPECS[climateZone]
   const nailPattern = input.nailPattern ?? 'standard-4'
 
   const patches: MaterialRulePatch[] = []
@@ -999,16 +1099,25 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
   }
 
   const safePitched = Number.isFinite(input.pitchedAreaSqft) ? Math.max(0, input.pitchedAreaSqft) : 0
-  const wastePct = Math.max(0, input.override?.wastePct ?? input.wastePct ?? recipe.defaultWastePct)
+  const rawDefaultWaste = Number.isFinite(recipe.defaultWastePct) ? Math.max(0, recipe.defaultWastePct) : 0
+  const rawWastePct =
+    typeof input.override?.wastePct === 'number' && Number.isFinite(input.override.wastePct)
+      ? input.override.wastePct
+      : typeof input.wastePct === 'number' && Number.isFinite(input.wastePct)
+        ? input.wastePct
+        : rawDefaultWaste
+  const wastePct = Math.max(0, rawWastePct)
   const squares = round2((safePitched / 100) * (1 + wastePct / 100))
+  const safeValleyLf =
+    typeof input.valleyLf === 'number' && Number.isFinite(input.valleyLf) ? Math.max(0, input.valleyLf) : 0
   const requiresIceShield =
     input.includeIceShield !== undefined
       ? input.includeIceShield
-      : zoneSpec.requiresIceShield || (input.valleyLf ?? 0) > 0
+      : zoneSpec.requiresIceShield || safeValleyLf > 0
 
   const mergedRoofOverride = mergeOverride(patches, input.override, input.wastePct)
   const existingRuleIds = new Set<string>([
-    ...recipe.rules.map((r) => r.id),
+    ...(Array.isArray(recipe.rules) ? recipe.rules : []).map((r) => r.id),
     ...(mergedRoofOverride.extraRules ?? []).map((r) => r.id),
   ])
   const disabledPatchIds = new Set<string>(
@@ -1065,7 +1174,7 @@ export function calcRoofingJob(input: RoofingJobInput): EvaluatedSurfaceJob & {
       roofPenetrationCount: input.pipeBoots ?? 0,
     },
     ctx: {
-      climateZone: input.climateZone ?? '4A',
+      climateZone,
       requiresIceShield,
       laborRateUsd: input.laborRateUsd,
     },
@@ -1101,9 +1210,12 @@ const PANELING_SKU_MAP: Readonly<Record<WallPanelingKind, { skuId: string; recip
 }
 
 export function calcWallPanelingJob(input: WallPanelingJobInput): EvaluatedSurfaceJob {
-  const kind = input.panelingKind ?? 'shiplap-mdf'
+  const kind: WallPanelingKind =
+    typeof input.panelingKind === 'string' && Object.hasOwn(PANELING_SKU_MAP, input.panelingKind)
+      ? input.panelingKind
+      : 'shiplap-mdf'
   const mapped = PANELING_SKU_MAP[kind]
-  const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
+  const recipe = resolveRecipe(mapped.recipeId, input.customRecipes)
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const fallbackPerim = safeArea > 0 ? Math.ceil(Math.sqrt(safeArea) * 2) : 0
   const safePerim =
@@ -1147,9 +1259,12 @@ const PLASTER_SKU_MAP: Readonly<Record<PlasterKind, { skuId: string; recipeId: s
 }
 
 export function calcPlasterJob(input: PlasterJobInput): EvaluatedSurfaceJob {
-  const kind = input.plasterKind ?? 'venetian-lime-plaster'
+  const kind: PlasterKind =
+    typeof input.plasterKind === 'string' && Object.hasOwn(PLASTER_SKU_MAP, input.plasterKind)
+      ? input.plasterKind
+      : 'venetian-lime-plaster'
   const mapped = PLASTER_SKU_MAP[kind]
-  const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
+  const recipe = resolveRecipe(mapped.recipeId, input.customRecipes)
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const patches: MaterialRulePatch[] = [{ ruleId: 'plaster', skuId: mapped.skuId }]
   // ASTM C587 gypsum veneer plaster is painted interior gypsum, not lime/wax-sealed
@@ -1211,9 +1326,12 @@ export function calcCeilingJob(input: CeilingJobInput): EvaluatedSurfaceJob {
     return { ...dw, domain: 'ceiling', substrate: 'ceiling' }
   }
 
-  const sys: Exclude<CeilingSystemKind, 'drywall-flat'> = input.ceilingSystem ?? 'act-drop-2x2'
+  const sys: Exclude<CeilingSystemKind, 'drywall-flat'> =
+    typeof input.ceilingSystem === 'string' && Object.hasOwn(CEILING_MAP, input.ceilingSystem)
+      ? (input.ceilingSystem as Exclude<CeilingSystemKind, 'drywall-flat'>)
+      : 'act-drop-2x2'
   const mapped = CEILING_MAP[sys]
-  const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
+  const recipe = resolveRecipe(mapped.recipeId, input.customRecipes)
   const patches: MaterialRulePatch[] = [{ ruleId: mapped.ruleId, skuId: mapped.skuId }]
   // ASTM C635 / CISCA: 2x4 lay-in grids omit intermediate 2 ft cross tees (~0.26 LF/sqft vs 0.52 for 2x2)
   if (sys === 'act-drop-2x4') {
@@ -1254,9 +1372,12 @@ const DECKING_MAP: Readonly<Record<DeckingKind, { skuId: string; recipeId: strin
 }
 
 export function calcDeckingJob(input: DeckingJobInput): EvaluatedSurfaceJob {
-  const kind = input.deckingKind ?? 'composite-trex'
+  const kind: DeckingKind =
+    typeof input.deckingKind === 'string' && Object.hasOwn(DECKING_MAP, input.deckingKind)
+      ? input.deckingKind
+      : 'composite-trex'
   const mapped = DECKING_MAP[kind]
-  const recipe = input.customRecipes?.[mapped.recipeId] ?? BUILTIN_SURFACE_RECIPES[mapped.recipeId]!
+  const recipe = resolveRecipe(mapped.recipeId, input.customRecipes)
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0
   const fallbackPerim = safeArea > 0 ? Math.ceil(Math.sqrt(safeArea) * 4) : 0
   const safePerim =
@@ -1293,8 +1414,11 @@ const SOFFIT_SKU_MAP: Readonly<Record<SoffitFasciaKind, string>> = {
 }
 
 export function calcSoffitFasciaJob(input: SoffitFasciaJobInput): EvaluatedSurfaceJob {
-  const kind = input.soffitFasciaKind ?? 'vinyl-vented-soffit'
-  const recipe = input.customRecipes?.['decking:soffit-fascia-envelope'] ?? BUILTIN_SURFACE_RECIPES['decking:soffit-fascia-envelope']!
+  const kind: SoffitFasciaKind =
+    typeof input.soffitFasciaKind === 'string' && Object.hasOwn(SOFFIT_SKU_MAP, input.soffitFasciaKind)
+      ? input.soffitFasciaKind
+      : 'vinyl-vented-soffit'
+  const recipe = resolveRecipe('decking:soffit-fascia-envelope', input.customRecipes)
   const safeEave = Number.isFinite(input.eaveLf) ? Math.max(0, input.eaveLf) : 0
   const safeRake = input.rakeLf !== undefined && Number.isFinite(input.rakeLf) ? Math.max(0, input.rakeLf) : 0
   const safeOverhang =
@@ -1329,7 +1453,7 @@ export type TrimMoldingJobInput = SharedCalcOptions & {
 
 export function calcTrimMoldingJob(input: TrimMoldingJobInput): EvaluatedSurfaceJob {
   const pkg = input.trimPackage ?? 'craftsman-square'
-  const recipe = input.customRecipes?.['trim:interior-molding-package'] ?? BUILTIN_SURFACE_RECIPES['trim:interior-molding-package']!
+  const recipe = resolveRecipe('trim:interior-molding-package', input.customRecipes)
   const safePerim = Number.isFinite(input.perimeterLf) ? Math.max(0, input.perimeterLf) : 0
   const safeOpen =
     input.openingPerimeterLf !== undefined && Number.isFinite(input.openingPerimeterLf)

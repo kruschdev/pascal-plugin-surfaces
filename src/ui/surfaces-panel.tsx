@@ -26,13 +26,49 @@ import {
   type StoneSlabKind,
   type SurfaceDomain,
 } from '../surfaces/tables'
+import { SURFACES_SCHEDULE_VIEW_ID } from '../render'
 import { useSurfacesUi } from './store'
 
-export const SURFACES_SCHEDULE_VIEW_ID = 'krusch:surfaces:schedule'
+export { SURFACES_SCHEDULE_VIEW_ID } from '../render'
 
-function activeLevelOf(nodes: Readonly<Record<string, AnyNode>>, selectedLevelId: string | null): string | null {
-  if (selectedLevelId && nodes[selectedLevelId]) return selectedLevelId
-  for (const n of Object.values(nodes)) {
+export function resolveBuildingId(
+  record: Readonly<Record<string, { type?: string; parentId?: string | null } | undefined>>,
+  nodeId: string | null | undefined,
+): string {
+  const visited = new Set<string>()
+  let curId: string | null | undefined = nodeId
+  while (curId && !visited.has(curId)) {
+    visited.add(curId)
+    const cur = record[curId]
+    if (!cur || typeof cur.type !== 'string') break
+    if (cur.type === 'building') return curId
+    curId = cur.parentId
+  }
+  return '__default__'
+}
+
+export function activeLevelOf(
+  nodes: Readonly<Record<string, AnyNode>>,
+  selectedLevelId: string | null,
+  selectedBuildingId?: string | null,
+): string | null {
+  const record = nodes as unknown as Readonly<Record<string, SceneNodeLike | undefined>>
+  if (selectedLevelId && record[selectedLevelId]?.type === 'level') {
+    return selectedLevelId
+  }
+  if (selectedBuildingId) {
+    for (const n of Object.values(record)) {
+      if (!n || typeof n.type !== 'string') continue
+      if (
+        n.type === 'level' &&
+        (n.parentId === selectedBuildingId || resolveBuildingId(record, n.id) === selectedBuildingId)
+      ) {
+        return n.id
+      }
+    }
+  }
+  for (const n of Object.values(record)) {
+    if (!n || typeof n.type !== 'string') continue
     if (n.type === 'level') return n.id
   }
   return null
@@ -83,12 +119,28 @@ const PEEL_DOMAINS: readonly SurfaceDomain[] = [
   'trim',
 ]
 
+const ASSEMBLY_SUBLAYER_DOMAINS: ReadonlySet<SurfaceDomain> = new Set([
+  'insulation',
+  'paint',
+  'sheathing',
+])
+
+function matchesDomainNode(n: SceneNodeLike, domain: SurfaceDomain): boolean {
+  if (!n.type.startsWith('surfaces:') || n.type === 'surfaces:assembly') return false
+  return (
+    (domain === 'stone-slab' && n.type === 'surfaces:counter-slab') ||
+    (domain === 'roofing' && n.type === 'surfaces:roof-finish') ||
+    n.jobDomain === domain
+  )
+}
+
 export default function SurfacesHostPanel() {
   const nodes = useScene((s) => s.nodes)
   const createNodes = useScene((s) => s.createNodes)
   const deleteNodes = useScene((s) => s.deleteNodes)
   const updateNodes = useScene((s) => s.updateNodes)
   const selectedLevelId = useViewer((s) => s.selection.levelId)
+  const selectedBuildingId = useViewer((s) => s.selection.buildingId)
 
   const {
     climateZone,
@@ -113,8 +165,10 @@ export default function SurfacesHostPanel() {
     setIncludeCountertops,
     hiddenDomains,
     siteGradeHidden,
+    peeledNodeIds,
     toggleDomainVisibility,
     toggleSiteGradeVisibility,
+    setPeeledNodeIds,
     resetHiddenDomains,
     setActiveTab,
   } = useSurfacesUi()
@@ -122,44 +176,95 @@ export default function SurfacesHostPanel() {
   const [quickJob, setQuickJob] = useState<QuickJobKind>('granite-slab')
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const record = nodes as unknown as Readonly<Record<string, SceneNodeLike>>
-  const levelId = activeLevelOf(nodes, selectedLevelId)
+  const levelId = activeLevelOf(nodes, selectedLevelId, selectedBuildingId)
+  const targetLevelId = levelId
+  const targetBuildingId = targetLevelId
+    ? resolveBuildingId(record, targetLevelId)
+    : selectedBuildingId && record[selectedBuildingId]?.type === 'building'
+      ? selectedBuildingId
+      : '__default__'
+  const hasAnySceneAssembly = useMemo(
+    () => Object.values(record).some((n) => Boolean(n && typeof n.type === 'string' && n.type === 'surfaces:assembly')),
+    [record],
+  )
   const sceneAssembly = useMemo(() => {
-    const allAsm = Object.values(record).filter((n) => n.type === 'surfaces:assembly')
-    return (levelId ? allAsm.find((n) => n.parentId === levelId) : undefined) ?? allAsm[0]
-  }, [record, levelId])
+    const allAsm = Object.values(record).filter(
+      (n): n is SceneNodeLike => Boolean(n && typeof n.type === 'string' && n.type === 'surfaces:assembly'),
+    )
+    return (
+      (targetLevelId ? allAsm.find((a) => a.parentId === targetLevelId) : undefined) ??
+      allAsm.find((a) => resolveBuildingId(record, a.parentId) === targetBuildingId) ??
+      (targetBuildingId === '__default__' ? allAsm[0] : allAsm.find((a) => resolveBuildingId(record, a.parentId) === '__default__'))
+    )
+  }, [record, targetLevelId, targetBuildingId])
   const effectiveClimateZone: ClimateZone =
     (sceneAssembly?.climateZone as ClimateZone | undefined) ?? climateZone
+  const effectiveDrywallFinishLevel: DrywallFinishLevel =
+    typeof sceneAssembly?.drywallFinishLevel === 'number'
+      ? (sceneAssembly.drywallFinishLevel as DrywallFinishLevel)
+      : drywallFinishLevel
+  const effectivePaintTier: PaintQualityTier =
+    (sceneAssembly?.paintTier as PaintQualityTier | undefined) ?? paintTier
+  const effectiveExteriorSheathing: SheathingKind =
+    (sceneAssembly?.exteriorSheathing as SheathingKind | undefined) ?? exteriorSheathing
+  const effectiveExteriorSiding: SidingKind =
+    (sceneAssembly?.exteriorSiding as SidingKind | undefined) ?? exteriorSiding
+  const effectiveRoofMaterial: RoofingKind =
+    (sceneAssembly?.roofMaterial as RoofingKind | undefined) ?? roofMaterial
+  const effectiveIncludeInsulation: boolean =
+    typeof sceneAssembly?.includeInsulation === 'boolean'
+      ? sceneAssembly.includeInsulation
+      : includeInsulation
 
-  const audit = useMemo(() => auditSceneSurfaces(record, { climateZone: effectiveClimateZone }), [record, effectiveClimateZone])
-  const schedule = useMemo(() => buildSurfacesSchedule(record, { climateZone: effectiveClimateZone }), [record, effectiveClimateZone])
-  const bom = useMemo(() => buildSurfacesBom(record, { climateZone: effectiveClimateZone, schedule }), [record, effectiveClimateZone, schedule])
+  const patchSceneAssembly = (patch: Record<string, unknown>) => {
+    if (!sceneAssembly) return
+    runAsSingleSceneHistoryStep(useScene, () => {
+      updateNodes([{ id: sceneAssembly.id, data: patch }] as never)
+    })
+  }
+
+  const audit = useMemo(
+    () => auditSceneSurfaces(record, hasAnySceneAssembly ? {} : { climateZone: effectiveClimateZone }),
+    [record, hasAnySceneAssembly, effectiveClimateZone],
+  )
+  const schedule = useMemo(
+    () => buildSurfacesSchedule(record, hasAnySceneAssembly ? {} : { climateZone: effectiveClimateZone }),
+    [record, hasAnySceneAssembly, effectiveClimateZone],
+  )
+  const bom = useMemo(
+    () => buildSurfacesBom(record, { ...(hasAnySceneAssembly ? {} : { climateZone: effectiveClimateZone }), schedule }),
+    [record, hasAnySceneAssembly, effectiveClimateZone, schedule],
+  )
 
   const effectiveHiddenDomains = useMemo(() => {
     const out: Record<SurfaceDomain, boolean> = { ...hiddenDomains }
+    const asmVisibleLayers =
+      sceneAssembly && typeof sceneAssembly.visibleLayers === 'object' && sceneAssembly.visibleLayers !== null
+        ? (sceneAssembly.visibleLayers as Record<string, boolean | undefined>)
+        : undefined
     for (const d of PEEL_DOMAINS) {
       let matched = 0
       let hiddenCount = 0
       for (const n of Object.values(record)) {
-        if (!n.type.startsWith('surfaces:') || n.type === 'surfaces:assembly') continue
-        const match =
-          (d === 'stone-slab' && n.type === 'surfaces:counter-slab') ||
-          (d === 'roofing' && n.type === 'surfaces:roof-finish') ||
-          n.jobDomain === d
-        if (!match) continue
+        if (!n || typeof n.type !== 'string') continue
+        if (!matchesDomainNode(n, d)) continue
         matched += 1
         if (n.visible === false) hiddenCount += 1
       }
       if (matched > 0) {
         out[d] = hiddenCount === matched
+      } else if (asmVisibleLayers && typeof asmVisibleLayers[d] === 'boolean') {
+        out[d] = !asmVisibleLayers[d]
       }
     }
     return out
-  }, [record, hiddenDomains])
+  }, [record, hiddenDomains, sceneAssembly])
 
   const effectiveSiteGradeHidden = useMemo(() => {
     let matched = 0
     let hiddenCount = 0
     for (const n of Object.values(record)) {
+      if (!n || typeof n.type !== 'string') continue
       if (n.type !== 'surfaces:site-grade') continue
       matched += 1
       if (n.visible === false) hiddenCount += 1
@@ -178,13 +283,13 @@ export default function SurfacesHostPanel() {
         {
           levelId,
           climateZone: effectiveClimateZone,
-          drywallFinishLevel,
-          paintTier,
-          exteriorSheathing,
-          exteriorSiding,
-          roofMaterial,
+          drywallFinishLevel: effectiveDrywallFinishLevel,
+          paintTier: effectivePaintTier,
+          exteriorSheathing: effectiveExteriorSheathing,
+          exteriorSiding: effectiveExteriorSiding,
+          roofMaterial: effectiveRoofMaterial,
           counterMaterial,
-          includeInsulation,
+          includeInsulation: effectiveIncludeInsulation,
           includeStoneVeneerAccent,
           includeCountertops,
           clearExisting: true,
@@ -233,7 +338,7 @@ export default function SurfacesHostPanel() {
           levelId,
           side: quickJob === 'drywall-wall' ? 'interior' : 'exterior',
           jobDomain: quickJob === 'drywall-wall' ? 'drywall' : quickJob === 'siding-wall' ? 'siding' : 'stone-veneer',
-          sidingKind: exteriorSiding,
+          sidingKind: effectiveExteriorSiding,
           stoneVeneerKind: quickJob === 'stone-veneer-wall' ? 'manufactured-stone-veneer' : undefined,
         },
         { activeLevelId: levelId },
@@ -355,14 +460,48 @@ export default function SurfacesHostPanel() {
     if (Boolean(hiddenDomains[domain]) !== nextHidden) {
       toggleDomainVisibility(domain)
     }
-    const updates: Array<{ id: string; data: { visible: boolean } }> = []
-    for (const n of Object.values(record)) {
-      if (!n.type.startsWith('surfaces:') || n.type === 'surfaces:assembly') continue
-      const match =
-        (domain === 'stone-slab' && n.type === 'surfaces:counter-slab') ||
-        (domain === 'roofing' && n.type === 'surfaces:roof-finish') ||
-        n.jobDomain === domain
-      if (match) updates.push({ id: n.id, data: { visible: !nextHidden } })
+    const updates: Array<{ id: string; data: Record<string, unknown> }> = []
+    if (nextHidden) {
+      const idsToHide: string[] = []
+      for (const n of Object.values(record)) {
+        if (!n || typeof n.type !== 'string') continue
+        if (!matchesDomainNode(n, domain)) continue
+        if (n.visible !== false) {
+          idsToHide.push(n.id)
+          updates.push({ id: n.id, data: { visible: false } })
+        }
+      }
+      setPeeledNodeIds(domain, idsToHide)
+    } else {
+      const savedIds = peeledNodeIds[domain]
+      if (savedIds && savedIds.length > 0) {
+        for (const id of savedIds) {
+          const existing = record[id]
+          if (existing && typeof existing.type === 'string') {
+            updates.push({ id, data: { visible: true } })
+          }
+        }
+      } else {
+        for (const n of Object.values(record)) {
+          if (!n || typeof n.type !== 'string') continue
+          if (!matchesDomainNode(n, domain)) continue
+          if (n.visible === false) {
+            updates.push({ id: n.id, data: { visible: true } })
+          }
+        }
+      }
+      setPeeledNodeIds(domain, [])
+    }
+    if (sceneAssembly && ASSEMBLY_SUBLAYER_DOMAINS.has(domain)) {
+      updates.push({
+        id: sceneAssembly.id,
+        data: {
+          visibleLayers: {
+            ...(sceneAssembly.visibleLayers as Record<string, boolean> | undefined),
+            [domain]: !nextHidden,
+          },
+        },
+      })
     }
     if (updates.length > 0) {
       runAsSingleSceneHistoryStep(useScene, () => {
@@ -377,10 +516,34 @@ export default function SurfacesHostPanel() {
       toggleSiteGradeVisibility()
     }
     const updates: Array<{ id: string; data: { visible: boolean } }> = []
-    for (const n of Object.values(record)) {
-      if (n.type === 'surfaces:site-grade') {
-        updates.push({ id: n.id, data: { visible: !nextHidden } })
+    if (nextHidden) {
+      const idsToHide: string[] = []
+      for (const n of Object.values(record)) {
+        if (!n || typeof n.type !== 'string') continue
+        if (n.type === 'surfaces:site-grade' && n.visible !== false) {
+          idsToHide.push(n.id)
+          updates.push({ id: n.id, data: { visible: false } })
+        }
       }
+      setPeeledNodeIds('site-grade', idsToHide)
+    } else {
+      const savedIds = peeledNodeIds['site-grade']
+      if (savedIds && savedIds.length > 0) {
+        for (const id of savedIds) {
+          const existing = record[id]
+          if (existing && typeof existing.type === 'string') {
+            updates.push({ id, data: { visible: true } })
+          }
+        }
+      } else {
+        for (const n of Object.values(record)) {
+          if (!n || typeof n.type !== 'string') continue
+          if (n.type === 'surfaces:site-grade' && n.visible === false) {
+            updates.push({ id: n.id, data: { visible: true } })
+          }
+        }
+      }
+      setPeeledNodeIds('site-grade', [])
     }
     if (updates.length > 0) {
       runAsSingleSceneHistoryStep(useScene, () => {
@@ -390,9 +553,23 @@ export default function SurfacesHostPanel() {
   }
 
   const clearSurfaces = () => {
-    const ids = Object.values(record)
-      .filter((n) => n.type.startsWith('surfaces:'))
-      .map((n) => n.id)
+    let buildingCount = 0
+    for (const n of Object.values(record)) {
+      if (n && typeof n.type === 'string' && n.type === 'building') {
+        buildingCount += 1
+      }
+    }
+    const scopeToBuilding = buildingCount > 1 && targetBuildingId !== '__default__'
+    const ids: string[] = []
+    for (const n of Object.values(record)) {
+      if (!n || typeof n.type !== 'string' || !n.type.startsWith('surfaces:')) continue
+      if (scopeToBuilding) {
+        const nodeBldg = resolveBuildingId(record, n.id)
+        const parentBldg = resolveBuildingId(record, n.parentId)
+        if (nodeBldg !== targetBuildingId && parentBldg !== targetBuildingId) continue
+      }
+      ids.push(n.id)
+    }
     if (ids.length === 0) return
     runAsSingleSceneHistoryStep(useScene, () => {
       deleteNodes(ids as never)
@@ -435,14 +612,7 @@ export default function SurfacesHostPanel() {
             onChange={(e) => {
               const nextZone = e.target.value as ClimateZone
               setClimateZone(nextZone)
-              const asmUpdates = Object.values(record)
-                .filter((n) => n.type === 'surfaces:assembly')
-                .map((n) => ({ id: n.id, data: { climateZone: nextZone } }))
-              if (asmUpdates.length > 0) {
-                runAsSingleSceneHistoryStep(useScene, () => {
-                  updateNodes(asmUpdates as never)
-                })
-              }
+              patchSceneAssembly({ climateZone: nextZone })
             }}
             style={selectStyle}
           >
@@ -454,8 +624,12 @@ export default function SurfacesHostPanel() {
         <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <span style={{ opacity: 0.75, fontSize: 11 }}>GA-214 Drywall</span>
           <select
-            value={drywallFinishLevel}
-            onChange={(e) => setDrywallFinishLevel(Number(e.target.value) as DrywallFinishLevel)}
+            value={effectiveDrywallFinishLevel}
+            onChange={(e) => {
+              const nextLv = Number(e.target.value) as DrywallFinishLevel
+              setDrywallFinishLevel(nextLv)
+              patchSceneAssembly({ drywallFinishLevel: nextLv })
+            }}
             style={selectStyle}
           >
             {[0, 1, 2, 3, 4, 5].map((lv) => (
@@ -467,7 +641,15 @@ export default function SurfacesHostPanel() {
 
       <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
         <span style={{ opacity: 0.75, fontSize: 11 }}>Exterior Sheathing</span>
-        <select value={exteriorSheathing} onChange={(e) => setExteriorSheathing(e.target.value as SheathingKind)} style={selectStyle}>
+        <select
+          value={effectiveExteriorSheathing}
+          onChange={(e) => {
+            const nextSheathing = e.target.value as SheathingKind
+            setExteriorSheathing(nextSheathing)
+            patchSceneAssembly({ exteriorSheathing: nextSheathing })
+          }}
+          style={selectStyle}
+        >
           <option value="osb-7/16">7/16&quot; OSB + Tyvek WRB</option>
           <option value="cdx-plywood-1/2">1/2&quot; CDX Plywood + Tyvek</option>
           <option value="zip-system-7/16">7/16&quot; ZIP System Integrated WRB</option>
@@ -477,7 +659,15 @@ export default function SurfacesHostPanel() {
 
       <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
         <span style={{ opacity: 0.75, fontSize: 11 }}>Exterior Siding</span>
-        <select value={exteriorSiding} onChange={(e) => setExteriorSiding(e.target.value as SidingKind)} style={selectStyle}>
+        <select
+          value={effectiveExteriorSiding}
+          onChange={(e) => {
+            const nextSiding = e.target.value as SidingKind
+            setExteriorSiding(nextSiding)
+            patchSceneAssembly({ exteriorSiding: nextSiding })
+          }}
+          style={selectStyle}
+        >
           <option value="fiber-cement-lap">Fiber-Cement Lap (HardiePlank)</option>
           <option value="vinyl-lap">Double 4.5&quot; Vinyl Lap</option>
           <option value="board-and-batten">Vertical Board &amp; Batten</option>
@@ -491,7 +681,15 @@ export default function SurfacesHostPanel() {
 
       <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
         <span style={{ opacity: 0.75, fontSize: 11 }}>Roofing System</span>
-        <select value={roofMaterial} onChange={(e) => setRoofMaterial(e.target.value as RoofingKind)} style={selectStyle}>
+        <select
+          value={effectiveRoofMaterial}
+          onChange={(e) => {
+            const nextRoof = e.target.value as RoofingKind
+            setRoofMaterial(nextRoof)
+            patchSceneAssembly({ roofMaterial: nextRoof })
+          }}
+          style={selectStyle}
+        >
           <option value="asphalt-architectural">Architectural Asphalt Shingles</option>
           <option value="standing-seam-metal">24-Ga Standing Seam Metal</option>
           <option value="clay-tile">Terracotta Clay Tile</option>
@@ -515,7 +713,15 @@ export default function SurfacesHostPanel() {
         </label>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <span style={{ opacity: 0.75, fontSize: 11 }}>Paint Quality</span>
-          <select value={paintTier} onChange={(e) => setPaintTier(e.target.value as PaintQualityTier)} style={selectStyle}>
+          <select
+            value={effectivePaintTier}
+            onChange={(e) => {
+              const nextPaintTier = e.target.value as PaintQualityTier
+              setPaintTier(nextPaintTier)
+              patchSceneAssembly({ paintTier: nextPaintTier })
+            }}
+            style={selectStyle}
+          >
             <option value="builder">Builder Grade</option>
             <option value="mid-tier">Mid-Tier Pro</option>
             <option value="premium-pro">Premium (Emerald/Aura)</option>
@@ -525,7 +731,15 @@ export default function SurfacesHostPanel() {
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <input type="checkbox" checked={includeInsulation} onChange={(e) => setIncludeInsulation(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={effectiveIncludeInsulation}
+            onChange={(e) => {
+              const nextInc = e.target.checked
+              setIncludeInsulation(nextInc)
+              patchSceneAssembly({ includeInsulation: nextInc })
+            }}
+          />
           <span>Include IECC Insulation &amp; Air Sealing</span>
         </label>
         <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

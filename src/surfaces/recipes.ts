@@ -223,16 +223,24 @@ export type EvaluatedSurfaceJob = {
 }
 
 function conditionMatches(when: MaterialRuleCondition | undefined, ctx: JobEvaluationContext): boolean {
-  if (!when) return true
+  if (when === undefined) return true
+  if (typeof (when as unknown) === 'boolean') return Boolean(when)
+  if (!when || typeof when !== 'object') return false
   if (when.wetArea !== undefined && Boolean(ctx.wetArea) !== when.wetArea) return false
   if (when.fireRated !== undefined && Boolean(ctx.fireRated) !== when.fireRated) return false
   if (when.includePrimer !== undefined && Boolean(ctx.includePrimer) !== when.includePrimer) return false
   if (when.needsLeveling !== undefined && Boolean(ctx.needsLeveling) !== when.needsLeveling) return false
   if (when.requiresIceShield !== undefined && Boolean(ctx.requiresIceShield) !== when.requiresIceShield) return false
-  if (when.minFinishLevel !== undefined && (ctx.finishLevel ?? 4) < when.minFinishLevel) return false
-  if (when.minOverhangIn !== undefined && (ctx.overhangIn ?? 0) < when.minOverhangIn) return false
+  const finishLvl =
+    typeof ctx.finishLevel === 'number' && Number.isFinite(ctx.finishLevel) ? ctx.finishLevel : 4
+  if (when.minFinishLevel !== undefined && finishLvl < when.minFinishLevel) return false
+  const overhang =
+    typeof ctx.overhangIn === 'number' && Number.isFinite(ctx.overhangIn) ? ctx.overhangIn : 0
+  if (when.minOverhangIn !== undefined && overhang < when.minOverhangIn) return false
   if (when.installMethods !== undefined) {
-    if (!ctx.installMethod || !when.installMethods.includes(ctx.installMethod)) return false
+    if (!Array.isArray(when.installMethods) || !ctx.installMethod || !when.installMethods.includes(ctx.installMethod)) {
+      return false
+    }
   }
   if (when.substrateWood !== undefined && Boolean(ctx.substrateWood) !== when.substrateWood) return false
   if (when.substrateConcrete !== undefined && Boolean(ctx.substrateConcrete) !== when.substrateConcrete) return false
@@ -319,10 +327,14 @@ export function evaluateSurfaceJob(params: {
     typeof ctx.laborRateUsd === 'number' && Number.isFinite(ctx.laborRateUsd)
       ? Math.max(0, ctx.laborRateUsd)
       : 65
+  const rawDefaultWaste =
+    typeof recipe.defaultWastePct === 'number' && Number.isFinite(recipe.defaultWastePct)
+      ? Math.max(0, recipe.defaultWastePct)
+      : 0
   const baseWastePct =
     typeof override?.wastePct === 'number' && Number.isFinite(override.wastePct)
-      ? override.wastePct
-      : recipe.defaultWastePct
+      ? Math.max(0, override.wastePct)
+      : rawDefaultWaste
   const patchByRule = new Map<string, MaterialRulePatch>()
   const rawPatches = Array.isArray(override?.rulePatches) ? override.rulePatches : []
   for (const patch of rawPatches) {
@@ -331,8 +343,9 @@ export function evaluateSurfaceJob(params: {
     }
   }
 
+  const baseRules = Array.isArray(recipe.rules) ? recipe.rules : []
   const rawExtra = Array.isArray(override?.extraRules) ? override.extraRules : []
-  const allRules: readonly MaterialRule[] = [...recipe.rules, ...rawExtra]
+  const allRules: readonly MaterialRule[] = [...baseRules, ...rawExtra]
   const evaluatedQty = new Map<string, number>()
   const lines: EvaluatedMaterialLine[] = []
 
@@ -341,6 +354,7 @@ export function evaluateSurfaceJob(params: {
   let totalLaborUsd = 0
 
   for (const rule of allRules) {
+    if (!rule || typeof rule !== 'object' || typeof rule.id !== 'string') continue
     const patch = patchByRule.get(rule.id)
     if (patch?.disabled) continue
     if (!conditionMatches(rule.when, ctx)) continue
@@ -349,31 +363,62 @@ export function evaluateSurfaceJob(params: {
     const sku = getMaterialSku(skuId, customSkus)
     if (!sku) continue
 
+    const minQuantity =
+      typeof rule.minQuantity === 'number' && Number.isFinite(rule.minQuantity)
+        ? Math.max(0, rule.minQuantity)
+        : 0
     const driverValue = resolveDriverValue(rule.driver, metrics, evaluatedQty, rule.parentRuleId)
-    if (!Number.isFinite(driverValue) || (driverValue <= 0 && (rule.minQuantity ?? 0) <= 0)) continue
+    if (!Number.isFinite(driverValue) || (driverValue <= 0 && minQuantity <= 0)) continue
 
     const rawFactor = patch?.factor ?? rule.factor ?? 1
-    const factor = Number.isFinite(rawFactor) ? Math.max(0, rawFactor) : 0
+    const factor = typeof rawFactor === 'number' && Number.isFinite(rawFactor) ? Math.max(0, rawFactor) : 0
     const rawCov = patch?.coverageOverride ?? rule.coverageOverride ?? sku.coveragePerUnit
-    const coverage = Number.isFinite(rawCov) ? Math.max(1e-6, rawCov) : 1
+    const coverage = typeof rawCov === 'number' && Number.isFinite(rawCov) ? Math.max(1e-6, rawCov) : 1
 
     let scaleMult = 1
-    if (rule.scaleBy === 'coats') scaleMult = Math.max(1, ctx.coats ?? 2)
-    else if (rule.scaleBy === 'layers') scaleMult = Math.max(1, ctx.layers ?? 1)
-    else if (rule.scaleBy === 'finish-compound') scaleMult = Math.max(0, ctx.finishCompoundMult ?? 1)
-    else if (rule.scaleBy === 'finish-tape') scaleMult = Math.max(0, ctx.finishTapeMult ?? 1)
-    else if (rule.scaleBy === 'thickness-in') scaleMult = Math.max(0.5, ctx.thicknessIn ?? 2)
+    if (rule.scaleBy === 'coats') {
+      scaleMult =
+        typeof ctx.coats === 'number' && Number.isFinite(ctx.coats) ? Math.max(1, ctx.coats) : 2
+    } else if (rule.scaleBy === 'layers') {
+      scaleMult =
+        typeof ctx.layers === 'number' && Number.isFinite(ctx.layers) ? Math.max(1, ctx.layers) : 1
+    } else if (rule.scaleBy === 'finish-compound') {
+      scaleMult =
+        typeof ctx.finishCompoundMult === 'number' && Number.isFinite(ctx.finishCompoundMult)
+          ? Math.max(0, ctx.finishCompoundMult)
+          : 1
+    } else if (rule.scaleBy === 'finish-tape') {
+      scaleMult =
+        typeof ctx.finishTapeMult === 'number' && Number.isFinite(ctx.finishTapeMult)
+          ? Math.max(0, ctx.finishTapeMult)
+          : 1
+    } else if (rule.scaleBy === 'thickness-in') {
+      scaleMult =
+        typeof ctx.thicknessIn === 'number' && Number.isFinite(ctx.thicknessIn)
+          ? Math.max(0.5, ctx.thicknessIn)
+          : 2
+    }
 
-    if (scaleMult <= 0) continue
+    if (!Number.isFinite(scaleMult) || scaleMult <= 0) continue
 
     let wastePct = 0
     if (rule.applyWaste) {
-      const base = patch?.wastePctOverride ?? rule.wastePctOverride ?? baseWastePct
-      wastePct = rule.scaleBy === 'pattern-waste' ? base * (ctx.patternWasteMult ?? 1) : base
+      const base =
+        typeof patch?.wastePctOverride === 'number' && Number.isFinite(patch.wastePctOverride)
+          ? Math.max(0, patch.wastePctOverride)
+          : typeof rule.wastePctOverride === 'number' && Number.isFinite(rule.wastePctOverride)
+            ? Math.max(0, rule.wastePctOverride)
+            : baseWastePct
+      const patMult =
+        typeof ctx.patternWasteMult === 'number' && Number.isFinite(ctx.patternWasteMult)
+          ? Math.max(0, ctx.patternWasteMult)
+          : 1
+      wastePct = rule.scaleBy === 'pattern-waste' ? base * patMult : base
     }
     const wasteMult = 1 + Math.max(0, wastePct) / 100
 
     const rawQty = ((driverValue * factor) / coverage) * wasteMult * scaleMult
+    if (!Number.isFinite(rawQty)) continue
     const rounding = rule.rounding ?? 'ceil'
     let qty =
       rounding === 'ceil'
@@ -382,17 +427,30 @@ export function evaluateSurfaceJob(params: {
           ? Math.ceil(rawQty * 10) / 10
           : round2(rawQty)
 
-    if (rule.minQuantity !== undefined && driverValue > 0) {
-      qty = Math.max(rule.minQuantity, qty)
+    if (rule.minQuantity !== undefined && minQuantity > 0 && driverValue > 0) {
+      qty = Math.max(minQuantity, qty)
     }
-    if (qty <= 0) continue
+    if (!Number.isFinite(qty) || qty <= 0) continue
 
     evaluatedQty.set(rule.id, qty)
 
-    const priceMult = rule.role === 'primary' || rule.role === 'finish' ? (ctx.priceMultiplier ?? 1) : 1
-    const unitMat = round2((patch?.unitMaterialUsdOverride ?? sku.unitMaterialUsd) * priceMult)
+    const safePriceMult =
+      typeof ctx.priceMultiplier === 'number' && Number.isFinite(ctx.priceMultiplier)
+        ? Math.max(0, ctx.priceMultiplier)
+        : 1
+    const priceMult = rule.role === 'primary' || rule.role === 'finish' ? safePriceMult : 1
+    const safeSkuUnitUsd = Number.isFinite(sku.unitMaterialUsd) ? Math.max(0, sku.unitMaterialUsd) : 0
+    const baseUnitMat =
+      typeof patch?.unitMaterialUsdOverride === 'number' && Number.isFinite(patch.unitMaterialUsdOverride)
+        ? Math.max(0, patch.unitMaterialUsdOverride)
+        : safeSkuUnitUsd
+    const unitMat = round2(baseUnitMat * priceMult)
     const matUsd = round2(qty * unitMat)
-    const labHrs = round2(qty * sku.laborHrsPerUnit)
+    const safeLaborHrsPerUnit =
+      typeof sku.laborHrsPerUnit === 'number' && Number.isFinite(sku.laborHrsPerUnit)
+        ? Math.max(0, sku.laborHrsPerUnit)
+        : 0
+    const labHrs = round2(qty * safeLaborHrsPerUnit)
     const labUsd = round2(labHrs * laborRateUsd)
     const lineTotal = round2(matUsd + labUsd)
 
@@ -1352,20 +1410,44 @@ export const BUILTIN_SURFACE_RECIPES: Readonly<Record<string, SurfaceJobRecipe>>
   BUILTIN_RECIPE_LIST.map((r) => [r.id, r]),
 )
 
+function isValidSurfaceRecipe(rec: unknown): rec is SurfaceJobRecipe {
+  return Boolean(rec) && typeof rec === 'object' && Array.isArray((rec as SurfaceJobRecipe).rules)
+}
+
 export function getSurfaceRecipe(
   recipeId: string,
   customRecipes?: Readonly<Record<string, SurfaceJobRecipe>>,
 ): SurfaceJobRecipe | undefined {
-  return customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]
+  if (typeof recipeId !== 'string' || !recipeId) return undefined
+  if (customRecipes && typeof customRecipes === 'object' && Object.hasOwn(customRecipes, recipeId)) {
+    const custom = customRecipes[recipeId]
+    if (isValidSurfaceRecipe(custom)) return custom
+  }
+  if (Object.hasOwn(BUILTIN_SURFACE_RECIPES, recipeId)) {
+    const builtin = BUILTIN_SURFACE_RECIPES[recipeId]
+    if (isValidSurfaceRecipe(builtin)) return builtin
+  }
+  return undefined
 }
 
 export function listSurfaceRecipes(
   domain?: SurfaceDomain,
   customRecipes?: Readonly<Record<string, SurfaceJobRecipe>>,
 ): SurfaceJobRecipe[] {
-  const merged = customRecipes
-    ? { ...BUILTIN_SURFACE_RECIPES, ...customRecipes }
-    : BUILTIN_SURFACE_RECIPES
-  const all = Object.values(merged)
+  const byId = new Map<string, SurfaceJobRecipe>()
+  for (const [k, r] of Object.entries(BUILTIN_SURFACE_RECIPES)) {
+    if (Object.hasOwn(BUILTIN_SURFACE_RECIPES, k) && isValidSurfaceRecipe(r)) {
+      byId.set(k, r)
+    }
+  }
+  if (customRecipes && typeof customRecipes === 'object') {
+    for (const [k, r] of Object.entries(customRecipes)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+      if (Object.hasOwn(customRecipes, k) && isValidSurfaceRecipe(r)) {
+        byId.set(k, r)
+      }
+    }
+  }
+  const all = [...byId.values()]
   return domain ? all.filter((r) => r.domain === domain) : all
 }

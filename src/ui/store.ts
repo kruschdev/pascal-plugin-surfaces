@@ -27,7 +27,7 @@ export type SurfacesScheduleTab =
   | 'bom'
   | 'cutaway'
 
-type SurfacesUiState = {
+export type SurfacesUiState = {
   climateZone: ClimateZone
   drywallFinishLevel: DrywallFinishLevel
   paintTier: PaintQualityTier
@@ -42,6 +42,7 @@ type SurfacesUiState = {
   cutawayPreset: CutawayPreset
   hiddenDomains: Readonly<Record<SurfaceDomain, boolean>>
   siteGradeHidden: boolean
+  peeledNodeIds: Partial<Record<SurfaceDomain | 'site-grade', readonly string[]>>
   setClimateZone: (v: ClimateZone) => void
   setDrywallFinishLevel: (v: DrywallFinishLevel) => void
   setPaintTier: (v: PaintQualityTier) => void
@@ -56,6 +57,7 @@ type SurfacesUiState = {
   setCutawayPreset: (v: CutawayPreset) => void
   toggleDomainVisibility: (d: SurfaceDomain) => void
   toggleSiteGradeVisibility: () => void
+  setPeeledNodeIds: (key: SurfaceDomain | 'site-grade', ids: readonly string[]) => void
   resetHiddenDomains: () => void
 }
 
@@ -92,6 +94,7 @@ export const useSurfacesUi = create<SurfacesUiState>((set) => ({
   cutawayPreset: 'exterior-wall',
   hiddenDomains: { ...DEFAULT_HIDDEN_DOMAINS },
   siteGradeHidden: false,
+  peeledNodeIds: {},
   setClimateZone: (climateZone) => set({ climateZone }),
   setDrywallFinishLevel: (drywallFinishLevel) => set({ drywallFinishLevel }),
   setPaintTier: (paintTier) => set({ paintTier }),
@@ -109,5 +112,14 @@ export const useSurfacesUi = create<SurfacesUiState>((set) => ({
       hiddenDomains: { ...s.hiddenDomains, [d]: !s.hiddenDomains[d] },
     })),
   toggleSiteGradeVisibility: () => set((s) => ({ siteGradeHidden: !s.siteGradeHidden })),
-  resetHiddenDomains: () => set({ hiddenDomains: { ...DEFAULT_HIDDEN_DOMAINS }, siteGradeHidden: false }),
+  setPeeledNodeIds: (key, ids) =>
+    set((s) => ({
+      peeledNodeIds: { ...s.peeledNodeIds, [key]: [...ids] },
+    })),
+  resetHiddenDomains: () =>
+    set({
+      hiddenDomains: { ...DEFAULT_HIDDEN_DOMAINS },
+      siteGradeHidden: false,
+      peeledNodeIds: {},
+    }),
 }))

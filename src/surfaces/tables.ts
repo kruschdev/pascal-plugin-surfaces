@@ -703,9 +703,10 @@ export const SITE_GRADE_IS_IMPERVIOUS: Readonly<Record<SiteGradeSurfaceKind, boo
 
 /**
  * RFC-4180 CSV string cell escaper with Excel/Sheets formula-injection protection.
- * Neutralizes leading `=`, `+`, `-`, `@`, `\t`, `\r` characters on string values.
+ * Neutralizes leading `\t`, `\r`, `\n`, and leading whitespace before `=`, `+`, `-`, `@`, `|` characters.
  */
 export function csvCell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  const str = String(value ?? '')
+  const safe = /^[\t\r\n]|^\s*[=+\-@|]/.test(str) ? `'${str}` : str
   return `"${safe.replace(/"/g, '""')}"`
 }

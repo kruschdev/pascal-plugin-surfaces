@@ -12,6 +12,7 @@
 
 import { belongsToLevel } from '@kruschdev/pascal-mep-kernel/anatomy'
 import type { SurfaceRoofPlaneAnalysis, SurfaceRoomAnalysis, SurfaceWallAnalysis } from './geometry'
+import { pointInOrOnSimplePolygon2D } from './site-grade'
 import {
   CLIMATE_ZONE_SPECS,
   type CeilingSystemKind,
@@ -39,7 +40,6 @@ import {
   type TileMaterialKind,
   type TilePattern,
   type TileSizeKind,
-  type Vec2,
   type WallPanelingKind,
   round2,
 } from './tables'
@@ -182,19 +182,6 @@ function extractInlineHex(text: string | undefined): string | undefined {
   return m ? m[0] : undefined
 }
 
-function pointInPoly2D(px: number, pz: number, poly: readonly Vec2[]): boolean {
-  let inside = false
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i]![0]
-    const zi = poly[i]![1]
-    const xj = poly[j]![0]
-    const zj = poly[j]![1]
-    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi) + xi
-    if (intersect) inside = !inside
-  }
-  return inside
-}
-
 /**
  * Returns `true` when the room name identifies a half-bath / powder room (WC + lavatory, no shower or tub).
  */
@@ -258,15 +245,15 @@ function parseImperialFootDimPair(text: string): { shortM: number; longM: number
  */
 export function parseStoneSlabKindFromText(text: string): StoneSlabKind | undefined {
   const t = text.toLowerCase()
+  if (/\b(sintered|dekton|neolith|porcelain\s*slab)\b/.test(t)) return 'porcelain-slab-sintered'
+  if (/\b(quartzite|taj\s*mahal|dolce\s*vita)\b/.test(t)) return 'quartzite-natural'
+  if (/\b(engineered\s*quartz|caesarstone|silestone|cambria|quartz)\b/.test(t)) return 'quartz-engineered'
   if (/\bcalacatta\b/.test(t)) return 'marble-calacatta-honed'
   if (/\bcarrara\b/.test(t)) return 'marble-carrara-polished'
   if (/\bemperador\b/.test(t)) return 'marble-emperador'
   if (/\bmarble\b/.test(t)) return /\bhoned\b/.test(t) ? 'marble-calacatta-honed' : 'marble-carrara-polished'
-  if (/\b(quartzite|taj\s*mahal|dolce\s*vita)\b/.test(t)) return 'quartzite-natural'
-  if (/\b(engineered\s*quartz|caesarstone|silestone|cambria|quartz)\b/.test(t)) return 'quartz-engineered'
   if (/\bsoapstone\b/.test(t)) return 'soapstone'
   if (/\bbutcher[\s-]*block\b/.test(t)) return 'butcher-block'
-  if (/\b(sintered|dekton|neolith|porcelain\s*slab)\b/.test(t)) return 'porcelain-slab-sintered'
   if (/\bconcrete\b/.test(t) && /\b(counter|vanity|slab|island|hearth|top)\b/.test(t)) return 'concrete-architectural'
   if (/\bgranite\b/.test(t)) {
     if (/\bleathered\b/.test(t)) return 'granite-leathered'
@@ -322,15 +309,19 @@ function parseTileSpecFromText(
 ): { material?: TileMaterialKind; size?: TileSizeKind } {
   const t = text.toLowerCase()
   let material: TileMaterialKind | undefined
-  if (/\b(travertine|limestone)\b/.test(t)) material = 'travertine'
-  else if (/\b(calacatta|carrara|marble)\b/.test(t)) material = 'marble-tile'
-  else if (/\bgranite\b/.test(t)) material = 'granite-tile'
+  if (/\b(glass\s*mosaic|glass\s*tile)\b/.test(t)) material = 'glass-mosaic'
+  else if (
+    /\b(porcelain|trevi\s*crema|graphic\s*tile)\b/.test(t) ||
+    (/\blarge[\s-]*format\b/.test(t) && !/\b(travertine|limestone|calacatta|carrara|marble|granite|slate)\b/.test(t))
+  ) {
+    material = 'porcelain'
+  } else if (/\b(ceramic|subway)\b/.test(t)) material = 'ceramic'
   else if (/\bterrazzo\b/.test(t)) material = 'terrazzo'
   else if (/\bzellige\b/.test(t)) material = 'zellige'
+  else if (/\b(travertine|limestone)\b/.test(t)) material = 'travertine'
+  else if (/\b(calacatta|carrara|marble)\b/.test(t)) material = 'marble-tile'
+  else if (/\bgranite\b/.test(t)) material = 'granite-tile'
   else if (/\bslate\b/.test(t)) material = 'slate'
-  else if (/\b(glass\s*mosaic|glass\s*tile)\b/.test(t)) material = 'glass-mosaic'
-  else if (/\b(porcelain|trevi\s*crema|large[\s-]*format|graphic\s*tile)\b/.test(t)) material = 'porcelain'
-  else if (/\b(ceramic|subway)\b/.test(t)) material = 'ceramic'
   else if (/\btile\b/.test(t)) material = options.defaultGenericTile ?? 'ceramic'
 
   let size: TileSizeKind | undefined
@@ -416,9 +407,14 @@ export function parseBlueprintFinishSpec(
       plan.floorJobDomain = 'flooring'
       plan.flooringKind = 'laminate'
       plan.floorInstallMethod = 'click-lock'
-    } else if (/\b(white\s*oak|wide[\s-]*plank|wood\s*floor|hardwood|oak\s*floor|walnut\s*floor|maple\s*floor|parquet)\b/.test(ft)) {
+    } else if (
+      !/\b(tile|porcelain|ceramic|travertine|marble|slate|terrazzo)\b/.test(ft) &&
+      /\b((?:solid|engineered)\s+(?:oak|walnut|maple|hickory|ash|wood)|white\s*oak|red\s*oak|(?:oak|walnut|maple|hickory|wood)\s*(?:floor|plank)|wide[\s-]*plank|hardwood|parquet)\b/.test(
+        ft,
+      )
+    ) {
       plan.floorJobDomain = 'flooring'
-      plan.flooringKind = /\bsolid\s*(?:hard)?wood\b/.test(ft) ? 'solid-hardwood' : 'engineered-hardwood'
+      plan.flooringKind = /\bsolid\b/.test(ft) && !/\bengineered\b/.test(ft) ? 'solid-hardwood' : 'engineered-hardwood'
       plan.floorInstallMethod = defaultInstallMethodForFlooring(plan.flooringKind)
       if (/\bherringbone\b/.test(ft)) plan.floorPattern = 'herringbone'
       else if (/\bchevron\b/.test(ft)) plan.floorPattern = 'chevron'
@@ -676,26 +672,50 @@ export function resolveBlueprintEnvelopePlan(
     if (allBldgs.length === 1) buildings.push(allBldgs[0]!)
   }
 
-  for (const n of [...sites, ...buildings]) {
+  const levelNode = levelId ? nodes[levelId] : undefined
+  const ancestors = [
+    ...sites,
+    ...buildings,
+    ...(levelNode && !sites.includes(levelNode) && !buildings.includes(levelNode) ? [levelNode] : []),
+  ]
+
+  for (const n of ancestors) {
     const meta = asRecord(n.metadata)
     if (!meta) continue
     const sp = asRecord(meta.surfacePlan)
-    if (sp) Object.assign(merged, sp)
+    if (sp) {
+      for (const [k, v] of Object.entries(sp)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        merged[k] = v
+      }
+    }
     const fs = asRecord(meta.finishSpec)
     if (fs) {
-      if (typeof fs.exteriorFinish === 'string' && !merged.exteriorSiding) {
-        const parsed = parseSidingKindFromText(fs.exteriorFinish)
+      const extFinishText =
+        typeof fs.exteriorFinish === 'string'
+          ? fs.exteriorFinish
+          : typeof fs.exteriorSiding === 'string'
+            ? fs.exteriorSiding
+            : undefined
+      if (extFinishText && !sp?.exteriorSiding) {
+        const parsed = parseSidingKindFromText(extFinishText)
         if (parsed) merged.exteriorSiding = parsed
       }
-      if (typeof fs.roofFinish === 'string' && !merged.roofMaterial) {
-        const parsed = parseRoofingKindFromText(fs.roofFinish)
+      const roofFinishText =
+        typeof fs.roofFinish === 'string'
+          ? fs.roofFinish
+          : typeof fs.roofMaterial === 'string'
+            ? fs.roofMaterial
+            : undefined
+      if (roofFinishText && !sp?.roofMaterial) {
+        const parsed = parseRoofingKindFromText(roofFinishText)
         if (parsed) merged.roofMaterial = parsed
       }
     }
   }
 
   // Runtime-validate enum/table keys so malformed JSON blueprints never crash CLIMATE_ZONE_SPECS lookups
-  if (typeof merged.climateZone !== 'string' || !(merged.climateZone in CLIMATE_ZONE_SPECS)) {
+  if (typeof merged.climateZone !== 'string' || !Object.hasOwn(CLIMATE_ZONE_SPECS, merged.climateZone)) {
     delete merged.climateZone
   }
   if (
@@ -784,7 +804,7 @@ export function detectRoomPlumbingFixtures(
       const px = Number(n.position[0])
       const pz = Number(n.position[2])
       if (Number.isFinite(px) && Number.isFinite(pz) && room.polygon.length >= 3) {
-        inside = pointInPoly2D(px, pz, room.polygon)
+        inside = pointInOrOnSimplePolygon2D(px, pz, room.polygon, 0.08)
       }
     }
     if (!inside && typeof n.roomName === 'string' && n.roomName.trim().toLowerCase() === normRoomName) {
@@ -849,14 +869,17 @@ export function resolveBlueprintRoomPlan(
       wetSurroundAreaKind = 'tub-surround'
     } else if (explicitPlan?.hasShower === false && explicitPlan?.hasTub === false) {
       wetSurroundAreaKind = 'none'
-    } else if (parsedFromFinish.wetSurroundAreaKind) {
+    } else if (
+      parsedFromFinish.wetSurroundAreaKind === 'shower-surround' ||
+      parsedFromFinish.wetSurroundAreaKind === 'tub-surround'
+    ) {
       wetSurroundAreaKind = parsedFromFinish.wetSurroundAreaKind
-    } else if (isPowderOrHalfBathName(room.name)) {
+    } else if (fixtures.hasShower || fixtures.hasTub) {
+      wetSurroundAreaKind = fixtures.hasShower ? 'shower-surround' : 'tub-surround'
+    } else if (parsedFromFinish.wetSurroundAreaKind === 'none' || isPowderOrHalfBathName(room.name)) {
       wetSurroundAreaKind = 'none'
     } else if (fixtures.totalFixtures > 0) {
-      if (fixtures.hasShower) wetSurroundAreaKind = 'shower-surround'
-      else if (fixtures.hasTub) wetSurroundAreaKind = 'tub-surround'
-      else wetSurroundAreaKind = 'none'
+      wetSurroundAreaKind = 'none'
     } else {
       wetSurroundAreaKind = 'shower-surround'
     }

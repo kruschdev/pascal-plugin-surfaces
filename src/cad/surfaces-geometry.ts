@@ -161,6 +161,23 @@ function applyWorldMeterBoxUvs(geo: BoxGeometry, widthM: number, heightM: number
   return geo
 }
 
+function sampleContourBy(pts: ReadonlyArray<{ u: number; by: number }>, u: number): number {
+  if (pts.length === 0) return 0
+  if (u <= pts[0]!.u) return pts[0]!.by
+  const last = pts[pts.length - 1]!
+  if (u >= last.u) return last.by
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i]!
+    const b = pts[i + 1]!
+    if (u >= a.u && u <= b.u) {
+      const span = b.u - a.u
+      const t = span > 1e-9 ? (u - a.u) / span : 0
+      return a.by + (b.by - a.by) * t
+    }
+  }
+  return last.by
+}
+
 function createPunchedWallSkinGeometry(
   lenM: number,
   heightM: number,
@@ -169,25 +186,59 @@ function createPunchedWallSkinGeometry(
   gradeProfile?: readonly WallGradeProfilePoint[],
 ): ExtrudeGeometry | BoxGeometry {
   const validHoles = resolveDisjointWallHoles(lenM, heightM, openings)
-  const hasGradeProfile = Array.isArray(gradeProfile) && gradeProfile.length >= 2
+  const rawFinite = Array.isArray(gradeProfile)
+    ? gradeProfile
+        .map((pt, idx) => ({ u: pt.u, bottomYM: pt.bottomYM, idx }))
+        .filter((pt) => Number.isFinite(pt.u) && Number.isFinite(pt.bottomYM))
+    : []
+  const hasGradeProfile = rawFinite.length >= 2
   if (validHoles.length === 0 && !hasGradeProfile) {
     return applyWorldMeterBoxUvs(new BoxGeometry(lenM, heightM, skinT), lenM, heightM, skinT)
   }
 
   const shape = new Shape()
+  let contourPts: Array<{ u: number; by: number }> | null = null
   if (hasGradeProfile) {
-    const stations = new Set<number>([0, lenM])
-    for (const pt of gradeProfile!) {
-      if (Number.isFinite(pt.u) && pt.u > 0.01 && pt.u < lenM - 0.01) {
-        stations.add(pt.u)
+    const clampBy = (val: number) => Math.max(-4.0, Math.min(heightM - 0.15, val))
+    const bottomPts: Array<{ u: number; by: number }> = rawFinite
+      .sort((a, b) => a.u - b.u || a.idx - b.idx)
+      .map((pt) => ({
+        u: Math.max(0, Math.min(lenM, pt.u)),
+        by: clampBy(pt.bottomYM),
+      }))
+    const sampleAtStart = clampBy(sampleWallGradeProfile(lenM, gradeProfile, 0))
+    const sampleAtEnd = clampBy(sampleWallGradeProfile(lenM, gradeProfile, lenM))
+    contourPts = [{ u: 0, by: sampleAtStart }]
+    for (const pt of bottomPts) {
+      const prev = contourPts[contourPts.length - 1]!
+      if (Math.abs(pt.u - prev.u) <= 1e-7 && Math.abs(pt.by - prev.by) <= 1e-7) continue
+      if (pt.u >= lenM - 1e-4 && Math.abs(pt.by - sampleAtEnd) <= 1e-7) continue
+      let nextU = pt.u
+      if (nextU <= prev.u) {
+        if (prev.u < lenM - 1e-4) {
+          nextU = Math.min(lenM - 1e-4, prev.u + 1e-4)
+        } else {
+          continue
+        }
+      } else if (nextU >= lenM) {
+        if (prev.u < lenM - 1e-4) {
+          nextU = lenM - 1e-4
+        } else {
+          continue
+        }
+      }
+      if (nextU > prev.u) {
+        contourPts.push({ u: nextU, by: pt.by })
       }
     }
-    const sortedU = [...stations].sort((a, b) => a - b)
-    for (let i = 0; i < sortedU.length; i++) {
-      const u = sortedU[i]!
-      const by = Math.max(-4.0, Math.min(heightM - 0.15, sampleWallGradeProfile(lenM, gradeProfile, u)))
-      if (i === 0) shape.moveTo(u - lenM / 2, by)
-      else shape.lineTo(u - lenM / 2, by)
+    const lastPt = contourPts[contourPts.length - 1]!
+    if (lastPt.u < lenM) {
+      contourPts.push({ u: lenM, by: sampleAtEnd })
+    }
+    for (let i = 0; i < contourPts.length; i++) {
+      const pt = contourPts[i]!
+      if (i === 0) shape.moveTo(pt.u - lenM / 2, pt.by)
+      else shape.lineTo(pt.u - lenM / 2, pt.by)
     }
     shape.lineTo(lenM / 2, heightM)
     shape.lineTo(-lenM / 2, heightM)
@@ -202,18 +253,17 @@ function createPunchedWallSkinGeometry(
 
   for (const h of validHoles) {
     let minLocalBottom = 0.02
-    if (hasGradeProfile) {
-      let maxRaw = Math.max(
-        sampleWallGradeProfile(lenM, gradeProfile, h.u0),
-        sampleWallGradeProfile(lenM, gradeProfile, (h.u0 + h.u1) * 0.5),
-        sampleWallGradeProfile(lenM, gradeProfile, h.u1),
+    if (contourPts) {
+      let maxContourBy = Math.max(
+        sampleContourBy(contourPts, h.u0),
+        sampleContourBy(contourPts, h.u1),
       )
-      for (const pt of gradeProfile!) {
-        if (Number.isFinite(pt.u) && Number.isFinite(pt.bottomYM) && pt.u > h.u0 && pt.u < h.u1) {
-          maxRaw = Math.max(maxRaw, pt.bottomYM, sampleWallGradeProfile(lenM, gradeProfile, pt.u))
+      for (const pt of contourPts) {
+        if (pt.u >= h.u0 && pt.u <= h.u1) {
+          maxContourBy = Math.max(maxContourBy, pt.by)
         }
       }
-      minLocalBottom = Math.max(-4.0, Math.min(heightM - 0.15, maxRaw)) + 0.02
+      minLocalBottom = maxContourBy + 0.02
     }
     const y0 = Math.max(h.y0, minLocalBottom)
     if (h.y1 - y0 < 0.15) continue
@@ -295,6 +345,11 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
         ? [extSign !== 0 ? extSign : 1]
         : [extSign !== 0 ? -extSign : -1]
 
+  const hasSlopedGradeBottom =
+    Array.isArray(params.gradeProfile) &&
+    params.gradeProfile.length >= 2 &&
+    params.gradeProfile.some((p) => Number.isFinite(p.bottomYM) && Math.abs(p.bottomYM) > 0.01)
+
   // Dedicated architectural trim & molding geometry (baseboard, crown, chair rail, door/window casing)
   if (params.jobDomain === 'trim') {
     const trimMat = pool.make({ color: params.colorHex?.trim() || '#f8fafc', roughness: 0.32, metalness: 0 })
@@ -307,12 +362,14 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
 
     for (const sgn of signs) {
       const zOffset = sgn * (wallHalfT + trimDepth / 2 + 0.014)
-      // Baseboard split cleanly around floor-level doors
-      for (const span of computeBaseTrimSpans(lenM, params.openings)) {
-        const spanW = span.u1 - span.u0
-        const baseMesh = new Mesh(new BoxGeometry(spanW, baseH, trimDepth), trimMat)
-        baseMesh.position.set((span.u0 + span.u1) / 2 - lenM / 2, baseH / 2, zOffset)
-        container.add(baseMesh)
+      // Baseboard split cleanly around floor-level openings (omitted when sloped gradeProfile trims wall bottom)
+      if (!hasSlopedGradeBottom) {
+        for (const span of computeHorizontalTrimSpans(lenM, -0.01, baseH, params.openings)) {
+          const spanW = span.u1 - span.u0
+          const baseMesh = new Mesh(new BoxGeometry(spanW, baseH, trimDepth), trimMat)
+          baseMesh.position.set((span.u0 + span.u1) / 2 - lenM / 2, baseH / 2, zOffset)
+          container.add(baseMesh)
+        }
       }
       // Crown molding along top of wall (split cleanly around full-height openings)
       if (hasCrown && heightM >= 1.5) {
@@ -393,17 +450,17 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
         : 0.002
   const primaryMat =
     params.jobDomain === 'stone-veneer'
-      ? pool.stoneVeneerFor(params.stoneVeneerKind ?? 'manufactured-stone-veneer')
+      ? pool.stoneVeneerFor(params.stoneVeneerKind ?? 'manufactured-stone-veneer', params.colorHex)
       : params.jobDomain === 'siding'
         ? pool.sidingFor(params.sidingKind ?? 'fiber-cement-lap', params.colorHex)
         : params.jobDomain === 'sheathing'
           ? pool.sheathingFor(params.sheathingKind ?? 'osb-7/16')
           : params.jobDomain === 'tiling'
-            ? pool.tileFor(params.tileMaterial ?? 'ceramic')
+            ? pool.tileFor(params.tileMaterial ?? 'ceramic', params.colorHex)
             : params.jobDomain === 'wall-paneling'
-              ? pool.panelingFor(params.panelingKind ?? 'shiplap-mdf')
+              ? pool.panelingFor(params.panelingKind ?? 'shiplap-mdf', params.colorHex)
               : params.jobDomain === 'plaster'
-                ? pool.plasterFor(params.plasterKind ?? 'venetian-lime-plaster')
+                ? pool.plasterFor(params.plasterKind ?? 'venetian-lime-plaster', params.colorHex)
                 : params.colorHex
                   ? pool.paintFor(params.colorHex, params.paintFinish ?? 'eggshell')
                   : pool.drywallFor(params.drywallBoard ?? 'standard-1/2')
@@ -419,10 +476,6 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
 
     // Subtle architectural siding reveal strips or stone veneer base weep screed (split around doors;
     // omitted when sloped gradeProfile trims the wall bottom away from flat y = 0)
-    const hasSlopedGradeBottom =
-      Array.isArray(params.gradeProfile) &&
-      params.gradeProfile.length >= 2 &&
-      params.gradeProfile.some((p) => Number.isFinite(p.bottomYM) && Math.abs(p.bottomYM) > 0.01)
     if (
       !hasSlopedGradeBottom &&
       params.jobDomain === 'siding' &&
@@ -464,6 +517,36 @@ export type FloorSurfaceCadParams = {
   readonly colorHex?: string
 }
 
+function dedupAndValidatePolygon(rawPoly: readonly Vec2[] | undefined): { poly: Vec2[]; signedArea2: number } | null {
+  if (!Array.isArray(rawPoly) || rawPoly.length < 3) return null
+  const sanitized: Vec2[] = rawPoly.map((p) => [safeNum(p?.[0], 0, -1e4, 1e4), safeNum(p?.[1], 0, -1e4, 1e4)])
+  const dedup: Vec2[] = []
+  for (const pt of sanitized) {
+    const prev = dedup[dedup.length - 1]
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 1e-6) {
+      dedup.push(pt)
+    }
+  }
+  while (dedup.length >= 2) {
+    const first = dedup[0]!
+    const last = dedup[dedup.length - 1]!
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-6) {
+      dedup.pop()
+    } else {
+      break
+    }
+  }
+  if (dedup.length < 3) return null
+  let signedArea2 = 0
+  for (let i = 0; i < dedup.length; i++) {
+    const a = dedup[i]!
+    const b = dedup[(i + 1) % dedup.length]!
+    signedArea2 += a[0] * b[1] - b[0] * a[1]
+  }
+  if (Math.abs(signedArea2) * 0.5 < 1e-6) return null
+  return { poly: dedup, signedArea2 }
+}
+
 export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
   const group = new Group()
   group.name =
@@ -473,9 +556,9 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
         ? 'surfaces-ceiling-finish-cad'
         : 'surfaces-floor-finish-cad'
 
-  const rawPoly = params.polygon
-  if (!Array.isArray(rawPoly) || rawPoly.length < 3) return group
-  const poly: Vec2[] = rawPoly.map((p) => [safeNum(p?.[0], 0, -1e4, 1e4), safeNum(p?.[1], 0, -1e4, 1e4)])
+  const validated = dedupAndValidatePolygon(params.polygon)
+  if (!validated) return group
+  const { poly, signedArea2 } = validated
   const elevationY = safeNum(params.elevationY, 0.015, -50, 100)
   const pool = createSurfacesMaterialPool()
 
@@ -489,15 +572,8 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
       pattern: 'tile-grid',
       bumpScale: 0.012,
     })
-    const waterlineMat = pool.tileFor(params.tileMaterial ?? 'glass-mosaic')
+    const waterlineMat = pool.tileFor(params.tileMaterial ?? 'glass-mosaic', params.colorHex)
 
-    // Compute signed area to know inward vs outward edge normal
-    let signedArea2 = 0
-    for (let i = 0; i < poly.length; i++) {
-      const a = poly[i]!
-      const b = poly[(i + 1) % poly.length]!
-      signedArea2 += a[0] * b[1] - b[0] * a[1]
-    }
     // For CCW in (x, z), inward normal is (-dz, dx); for CW, (dz, -dx)
     const inwardSign = signedArea2 >= 0 ? 1 : -1
     const copingW = 0.30
@@ -705,8 +781,11 @@ export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
       ? Math.max(0, Math.min(6, Math.floor(params.cutoutCount)))
       : 0
 
+  const punchedHoles: Array<{ x0: number; x1: number; halfD: number }> = []
+  const canPunchCutouts = cutoutCount > 0 && lenM >= 0.9 && depthM >= 0.55
+
   // Primary stone slab resting at local y = 0..thickM (punches sink/cooktop cutouts when sized >= 0.9m x 0.55m)
-  if (cutoutCount > 0 && lenM >= 0.9 && depthM >= 0.55) {
+  if (canPunchCutouts) {
     const shape = new Shape()
     shape.moveTo(-lenM / 2, -depthM / 2)
     shape.lineTo(lenM / 2, -depthM / 2)
@@ -721,13 +800,14 @@ export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
     const slotW = usableL / holeCount
     const holeW = Math.min(0.68, Math.max(0.28, slotW * 0.68))
     const holeD = Math.min(0.44, Math.max(0.26, depthM - 2 * marginZ))
+    const halfD = holeD / 2
 
     for (let i = 0; i < holeCount; i++) {
       const cx = -usableL / 2 + slotW * (i + 0.5)
       const x0 = cx - holeW / 2
       const x1 = cx + holeW / 2
-      const y0 = -holeD / 2
-      const y1 = holeD / 2
+      const y0 = -halfD
+      const y1 = halfD
       const hole = new Path()
       hole.moveTo(x0, y0)
       hole.lineTo(x0, y1)
@@ -735,6 +815,7 @@ export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
       hole.lineTo(x1, y0)
       hole.closePath()
       shape.holes.push(hole)
+      punchedHoles.push({ x0, x1, halfD })
     }
 
     const slabGeo = new ExtrudeGeometry(shape, { depth: thickM, bevelEnabled: false })
@@ -772,8 +853,15 @@ export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
     const bracketLen = Math.min(depthM * 0.75, ((params.overhangIn ?? 10) * 0.0254) + 0.1)
     for (let i = 0; i < count; i++) {
       const x = count === 1 ? 0 : -lenM / 2 + 0.15 + (i / (count - 1)) * (lenM - 0.3)
-      const bracket = new Mesh(new BoxGeometry(0.04, 0.012, bracketLen), steel)
-      bracket.position.set(x, -0.006, depthM / 2 - bracketLen / 2 - 0.03)
+      let thisBracketLen = bracketLen
+      for (const h of punchedHoles) {
+        if (x + 0.025 >= h.x0 && x - 0.025 <= h.x1) {
+          thisBracketLen = Math.min(thisBracketLen, depthM / 2 - 0.04 - h.halfD)
+        }
+      }
+      if (thisBracketLen < 0.08) continue
+      const bracket = new Mesh(new BoxGeometry(0.04, 0.012, thisBracketLen), steel)
+      bracket.position.set(x, -0.006, depthM / 2 - thisBracketLen / 2 - 0.03)
       group.add(bracket)
     }
   }
@@ -812,14 +900,158 @@ export type CutawayLayerLegend = {
   readonly thicknessLabel: string
 }
 
-export function getCutawayLegend(preset: CutawayPreset): readonly CutawayLayerLegend[] {
+function resolveInsulationLegend(kind: InsulationKind | undefined, fallback: CutawayLayerLegend): CutawayLayerLegend {
+  if (!kind) return fallback
+  switch (kind) {
+    case 'fiberglass-batt-r13':
+      return { name: '2x4 Fiberglass Batt Insulation (R-13)', colorHex: '#f5a3b7', thicknessLabel: '89 mm' }
+    case 'fiberglass-batt-r19':
+      return { name: '2x6 Fiberglass Batt Insulation (R-19)', colorHex: '#f5a3b7', thicknessLabel: '140 mm' }
+    case 'fiberglass-batt-r21':
+      return { name: '2x6 Fiberglass Batt Insulation (R-21)', colorHex: '#f5a3b7', thicknessLabel: '140 mm' }
+    case 'fiberglass-batt-r30':
+      return { name: 'Fiberglass Batt Insulation (R-30)', colorHex: '#f5a3b7', thicknessLabel: '240 mm' }
+    case 'rockwool-thermal-r15':
+      return { name: 'Rockwool Mineral Wool Batt (R-15)', colorHex: '#8d8663', thicknessLabel: '89 mm' }
+    case 'rockwool-thermal-r23':
+      return { name: 'Rockwool Mineral Wool Batt (R-23)', colorHex: '#8d8663', thicknessLabel: '140 mm' }
+    case 'rockwool-acoustic':
+      return { name: 'Rockwool Safe-n-Sound Acoustic Batt', colorHex: '#8d8663', thicknessLabel: '89 mm' }
+    case 'blown-cellulose-r38':
+      return { name: 'Blown-In Cellulose Insulation (R-38)', colorHex: '#b5afa2', thicknessLabel: '270 mm (scaled)' }
+    case 'blown-cellulose-r49':
+      return { name: 'Blown-In Cellulose Attic Insulation (R-49)', colorHex: '#b5afa2', thicknessLabel: '340 mm (scaled)' }
+    case 'blown-cellulose-r60':
+      return { name: 'Blown-In Cellulose Attic Insulation (R-60)', colorHex: '#b5afa2', thicknessLabel: '420 mm (scaled)' }
+    case 'blown-fiberglass-r49':
+      return { name: 'Blown-In Fiberglass Attic Insulation (R-49)', colorHex: '#f5a3b7', thicknessLabel: '340 mm (scaled)' }
+    case 'spray-foam-closed-cell':
+      return { name: 'Closed-Cell Spray Foam Insulation (R-21)', colorHex: '#e6c580', thicknessLabel: '89 mm' }
+    case 'spray-foam-open-cell':
+      return { name: 'Open-Cell Spray Foam Insulation (R-13)', colorHex: '#e6c580', thicknessLabel: '89 mm' }
+    case 'rigid-foam-xps-r10':
+      return { name: 'Rigid XPS Foam Board Insulation (R-10)', colorHex: '#38bdf8', thicknessLabel: '51 mm' }
+    case 'rigid-foam-polyiso-r13':
+      return { name: 'Foil-Faced Polyiso Rigid Insulation (R-13)', colorHex: '#cbd5e1', thicknessLabel: '51 mm' }
+  }
+}
+
+function resolveSheathingLegend(kind: SheathingKind | undefined, fallback: CutawayLayerLegend): CutawayLayerLegend {
+  if (!kind) return fallback
+  switch (kind) {
+    case 'osb-7/16':
+      return { name: '7/16" OSB Structural Sheathing', colorHex: '#c8a265', thicknessLabel: '11.1 mm' }
+    case 'osb-1/2':
+      return { name: '1/2" OSB Structural Sheathing', colorHex: '#c8a265', thicknessLabel: '12.7 mm' }
+    case 'osb-5/8':
+      return { name: '5/8" OSB Structural Sheathing', colorHex: '#c8a265', thicknessLabel: '15.9 mm' }
+    case 'osb-23/32-tg':
+      return { name: '23/32" T&G OSB Subfloor Sheathing', colorHex: '#c8a265', thicknessLabel: '18.3 mm' }
+    case 'cdx-plywood-1/2':
+      return { name: '1/2" CDX Plywood Sheathing', colorHex: '#d4b27c', thicknessLabel: '12.7 mm' }
+    case 'cdx-plywood-5/8':
+      return { name: '5/8" CDX Plywood Sheathing', colorHex: '#d4b27c', thicknessLabel: '15.9 mm' }
+    case 'cdx-plywood-3/4-tg':
+      return { name: '3/4" T&G CDX Plywood Subfloor', colorHex: '#d4b27c', thicknessLabel: '19.1 mm' }
+    case 'zip-system-7/16':
+      return { name: '7/16" ZIP System Sheathing', colorHex: '#4b7b4e', thicknessLabel: '11.1 mm' }
+    case 'zip-system-r-sheathing':
+      return { name: 'ZIP System R-Sheathing (Insulated)', colorHex: '#4b7b4e', thicknessLabel: '25.4 mm' }
+    case 'densglass-exterior':
+      return { name: '5/8" DensGlass Fiberglass Mat Sheathing', colorHex: '#d9b543', thicknessLabel: '15.9 mm' }
+  }
+}
+
+function resolveSidingLegend(
+  kind: SidingKind | undefined,
+  colorOverride: string | undefined,
+  fallback: CutawayLayerLegend,
+): CutawayLayerLegend {
+  const cleanOverride = colorOverride?.trim()
+  if (!kind) {
+    return cleanOverride ? { ...fallback, colorHex: cleanOverride } : fallback
+  }
+  let base: CutawayLayerLegend
+  switch (kind) {
+    case 'vinyl-lap':
+      base = { name: 'Horizontal Vinyl Lap Siding', colorHex: '#cbd5e1', thicknessLabel: '11.0 mm' }
+      break
+    case 'cedar-wood-lap':
+      base = { name: 'Western Red Cedar Bevel Lap Siding', colorHex: '#a36437', thicknessLabel: '14.0 mm' }
+      break
+    case 'board-and-batten':
+      base = { name: 'Vertical Board-and-Batten Siding', colorHex: '#e5e7eb', thicknessLabel: '19.0 mm' }
+      break
+    case 'engineered-wood-smartside':
+      base = { name: 'Engineered Wood Lap Siding (LP SmartSide)', colorHex: '#8d7b68', thicknessLabel: '9.5 mm' }
+      break
+    case 'stucco-3coat':
+      base = { name: '3-Coat Portland Cement Stucco', colorHex: '#e6decb', thicknessLabel: '22.0 mm' }
+      break
+    case 'metal-standing-seam-wall':
+      base = { name: 'Standing Seam Architectural Metal Wall Panel', colorHex: '#334155', thicknessLabel: '16.0 mm' }
+      break
+    case 'brick-veneer':
+      base = { name: 'Modular Clay Brick Veneer', colorHex: '#a84432', thicknessLabel: '92.0 mm' }
+      break
+    case 'architectural-concrete':
+      base = { name: 'Board-Formed Architectural Concrete', colorHex: '#a8a6a1', thicknessLabel: '30.0 mm' }
+      break
+    default:
+      base = { name: 'Fiber-Cement Lap Siding (HardiePlank)', colorHex: '#6c7c8c', thicknessLabel: '8.0 mm' }
+      break
+  }
+  return cleanOverride ? { ...base, colorHex: cleanOverride } : base
+}
+
+function resolveRoofingLegend(kind: RoofingKind | undefined, fallback: CutawayLayerLegend): CutawayLayerLegend {
+  if (!kind) return fallback
+  switch (kind) {
+    case 'asphalt-3tab':
+      return { name: '3-Tab Asphalt Shingles', colorHex: '#3f444c', thicknessLabel: '10.0 mm' }
+    case 'asphalt-architectural':
+      return { name: 'Architectural Laminated Asphalt Shingles', colorHex: '#3f444c', thicknessLabel: '14.0 mm' }
+    case 'asphalt-designer':
+      return { name: 'Designer Heavyweight Asphalt Shingles', colorHex: '#3f444c', thicknessLabel: '18.0 mm' }
+    case 'standing-seam-metal':
+      return { name: '24-Ga Standing Seam Metal Roofing', colorHex: '#334155', thicknessLabel: '25.0 mm' }
+    case 'corrugated-metal':
+      return { name: 'Corrugated Structural Metal Roofing', colorHex: '#64748b', thicknessLabel: '19.0 mm' }
+    case 'clay-tile':
+      return { name: 'Spanish Clay Barrel Roof Tile', colorHex: '#b45334', thicknessLabel: '32.0 mm' }
+    case 'concrete-tile':
+      return { name: 'Interlocking Concrete Roof Tile', colorHex: '#78716c', thicknessLabel: '28.0 mm' }
+    case 'natural-slate':
+      return { name: 'Quarried Natural Slate Roof Tile', colorHex: '#374151', thicknessLabel: '16.0 mm' }
+    case 'tpo-flat-membrane':
+      return { name: '60-Mil TPO Single-Ply Roof Membrane', colorHex: '#e2e8f0', thicknessLabel: '1.5 mm' }
+    case 'epdm-flat-membrane':
+      return { name: '60-Mil EPDM Rubber Roof Membrane', colorHex: '#1f2937', thicknessLabel: '1.5 mm' }
+    case 'cedar-shake':
+      return { name: 'Hand-Split Western Red Cedar Shakes', colorHex: '#8d5b34', thicknessLabel: '22.0 mm' }
+  }
+}
+
+export function getCutawayLegend(
+  preset: CutawayPreset,
+  options?: Omit<AssemblyCutawayParams, 'preset'>,
+): readonly CutawayLayerLegend[] {
+  const paintColor = options?.paintColorHex?.trim()
   switch (preset) {
     case 'stone-veneer-wall':
       return [
-        { name: 'Interior Paint Coat', colorHex: '#f1efe8', thicknessLabel: '0.2 mm' },
+        { name: 'Interior Paint Coat', colorHex: paintColor || '#f1efe8', thicknessLabel: '0.2 mm' },
         { name: '1/2" Gypsum Drywall', colorHex: '#eceae4', thicknessLabel: '12.7 mm' },
-        { name: '2x6 Cavity Insulation (R-21)', colorHex: '#f5a3b7', thicknessLabel: '140 mm' },
-        { name: '7/16" OSB Structural Sheathing', colorHex: '#c8a265', thicknessLabel: '11.1 mm' },
+        resolveInsulationLegend(options?.insulationKind, {
+          name: '2x6 Cavity Insulation (R-21)',
+          colorHex: '#f5a3b7',
+          thicknessLabel: '140 mm',
+        }),
+        resolveSheathingLegend(options?.sheathingKind, {
+          name: '7/16" OSB Structural Sheathing',
+          colorHex: '#c8a265',
+          thicknessLabel: '11.1 mm',
+        }),
         { name: '2-Layer Grade D WRB Paper', colorHex: '#1f2937', thicknessLabel: '1.0 mm' },
         { name: '2.5 lb Self-Furring Metal Lath', colorHex: '#94a3b8', thicknessLabel: '6.0 mm' },
         { name: '1/2" Scratch Coat + Veneer Mortar', colorHex: '#a8a29e', thicknessLabel: '16.0 mm' },
@@ -828,7 +1060,11 @@ export function getCutawayLegend(preset: CutawayPreset): readonly CutawayLayerLe
     case 'wet-shower-wall':
       return [
         { name: '2x4 Stud Framing', colorHex: '#d6b07c', thicknessLabel: '89 mm' },
-        { name: 'Rockwool Safe-n-Sound Acoustic Batt', colorHex: '#8d8663', thicknessLabel: '89 mm' },
+        resolveInsulationLegend(options?.insulationKind, {
+          name: 'Rockwool Safe-n-Sound Acoustic Batt',
+          colorHex: '#8d8663',
+          thicknessLabel: '89 mm',
+        }),
         { name: '1/2" Cement Backer Board (HardieBacker)', colorHex: '#94a3b8', thicknessLabel: '12.7 mm' },
         { name: 'Liquid Waterproofing Membrane (RedGard)', colorHex: '#ef4444', thicknessLabel: '1.0 mm' },
         { name: 'Polymer-Modified Thinset Bed', colorHex: '#9ca3af', thicknessLabel: '6.0 mm' },
@@ -836,7 +1072,11 @@ export function getCutawayLegend(preset: CutawayPreset): readonly CutawayLayerLe
       ]
     case 'floor-tile-stack':
       return [
-        { name: '23/32" T&G Structural Subfloor', colorHex: '#c29958', thicknessLabel: '18.3 mm' },
+        resolveSheathingLegend(options?.sheathingKind, {
+          name: '23/32" T&G Structural Subfloor',
+          colorHex: '#c29958',
+          thicknessLabel: '18.3 mm',
+        }),
         { name: '1/4" Cement Backer / Acoustic Underlayment', colorHex: '#94a3b8', thicknessLabel: '6.4 mm' },
         { name: 'Modified Thinset / Urethane Adhesive', colorHex: '#9ca3af', thicknessLabel: '5.0 mm' },
         { name: 'Finish Tile / Hardwood / LVP Surface', colorHex: '#a97442', thicknessLabel: '14.0 mm' },
@@ -844,10 +1084,22 @@ export function getCutawayLegend(preset: CutawayPreset): readonly CutawayLayerLe
     case 'roof-attic-stack':
       return [
         { name: '5/8" Ceiling Sag-Resistant Drywall', colorHex: '#e9e7e0', thicknessLabel: '15.9 mm' },
-        { name: 'Blown-In Cellulose Attic Insulation (R-49)', colorHex: '#b5afa2', thicknessLabel: '340 mm (scaled)' },
-        { name: '5/8" OSB Structural Roof Decking', colorHex: '#be9554', thicknessLabel: '15.9 mm' },
+        resolveInsulationLegend(options?.insulationKind, {
+          name: 'Blown-In Cellulose Attic Insulation (R-49)',
+          colorHex: '#b5afa2',
+          thicknessLabel: '340 mm (scaled)',
+        }),
+        resolveSheathingLegend(options?.sheathingKind, {
+          name: '5/8" OSB Structural Roof Decking',
+          colorHex: '#be9554',
+          thicknessLabel: '15.9 mm',
+        }),
         { name: 'Synthetic Underlayment + Ice & Water Shield', colorHex: '#64748b', thicknessLabel: '2.0 mm' },
-        { name: 'Architectural Shingles / Standing Seam Metal', colorHex: '#3f444c', thicknessLabel: '18.0 mm' },
+        resolveRoofingLegend(options?.roofingKind, {
+          name: 'Architectural Shingles / Standing Seam Metal',
+          colorHex: '#3f444c',
+          thicknessLabel: '18.0 mm',
+        }),
       ]
     case 'act-ceiling-plenum':
       return [
@@ -865,12 +1117,24 @@ export function getCutawayLegend(preset: CutawayPreset): readonly CutawayLayerLe
       ]
     default:
       return [
-        { name: 'Interior Paint (Primer + 2 Coats)', colorHex: '#f1efe8', thicknessLabel: '0.3 mm' },
+        { name: 'Interior Paint (Primer + 2 Coats)', colorHex: paintColor || '#f1efe8', thicknessLabel: '0.3 mm' },
         { name: '1/2" Gypsum Drywall (GA-214 L4)', colorHex: '#eceae4', thicknessLabel: '12.7 mm' },
-        { name: '2x6 Wall Cavity Insulation (R-21)', colorHex: '#f5a3b7', thicknessLabel: '140 mm' },
-        { name: '7/16" OSB Structural Sheathing', colorHex: '#c8a265', thicknessLabel: '11.1 mm' },
+        resolveInsulationLegend(options?.insulationKind, {
+          name: '2x6 Wall Cavity Insulation (R-21)',
+          colorHex: '#f5a3b7',
+          thicknessLabel: '140 mm',
+        }),
+        resolveSheathingLegend(options?.sheathingKind, {
+          name: '7/16" OSB Structural Sheathing',
+          colorHex: '#c8a265',
+          thicknessLabel: '11.1 mm',
+        }),
         { name: 'Tyvek HomeWrap WRB', colorHex: '#f1f5f9', thicknessLabel: '0.5 mm' },
-        { name: 'Exterior Fiber-Cement / Vinyl Siding', colorHex: '#6c7c8c', thicknessLabel: '12.0 mm' },
+        resolveSidingLegend(options?.sidingKind, paintColor, {
+          name: 'Exterior Fiber-Cement / Vinyl Siding',
+          colorHex: '#6c7c8c',
+          thicknessLabel: '12.0 mm',
+        }),
       ]
   }
 }
@@ -1099,13 +1363,13 @@ function clipPolyAgainstConvexCcw(subject: readonly Vec2[], clipCcw: readonly Ve
  * a solid architectural earth-cut perimeter skirt down to `baseDatumY`, and optional topographic contour lines.
  */
 export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
-  const pool = createSurfacesMaterialPool()
   const group = new Group()
   group.name = 'surfaces-site-grade-cad'
 
-  const rawPoly = params.polygon
-  if (!Array.isArray(rawPoly) || rawPoly.length < 3) return group
-  const poly: Vec2[] = rawPoly.map((p) => [safeNum(p?.[0], 0, -1e4, 1e4), safeNum(p?.[1], 0, -1e4, 1e4)])
+  const validated = dedupAndValidatePolygon(params.polygon)
+  if (!validated) return group
+  const { poly, signedArea2 } = validated
+  const pool = createSurfacesMaterialPool()
   const cleanParams: SiteGradeCadParams = { ...params, polygon: poly }
 
   const minX = Math.min(...poly.map((p) => p[0]))
@@ -1166,7 +1430,8 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
     const tMin = Math.min(ay, by, cy)
     const tMax = Math.max(ay, by, cy)
     for (const lv of contourLevels) {
-      if (lv <= tMin || lv >= tMax) continue
+      const lvProbe = lv + 1e-5
+      if (lvProbe <= tMin || lvProbe >= tMax) continue
       const hits: Array<[number, number, number]> = []
       const edges: Array<[number, number, number, number, number, number]> = [
         [ax, ay, az, bx, by, bz],
@@ -1174,10 +1439,10 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
         [cx, cy, cz, ax, ay, az],
       ]
       for (const [x0, y0, z0, x1, y1, z1] of edges) {
-        if ((y0 < lv && y1 >= lv) || (y1 < lv && y0 >= lv)) {
+        if ((y0 < lvProbe && y1 >= lvProbe) || (y1 < lvProbe && y0 >= lvProbe)) {
           const denom = y1 - y0
           if (Math.abs(denom) > 1e-6) {
-            const t = (lv - y0) / denom
+            const t = (lvProbe - y0) / denom
             hits.push([x0 + (x1 - x0) * t, lv + 0.015, z0 + (z1 - z0) * t])
           }
         }
@@ -1200,39 +1465,23 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
     minZ: number
     maxZ: number
   }> = []
-  if (!convexCcw) {
-    const dedup: Vec2[] = []
-    for (const pt of poly) {
-      const prev = dedup[dedup.length - 1]
-      if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 1e-6) {
-        dedup.push(pt)
-      }
-    }
-    if (dedup.length >= 2) {
-      const first = dedup[0]!
-      const last = dedup[dedup.length - 1]!
-      if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-6) {
-        dedup.pop()
-      }
-    }
-    if (dedup.length >= 3) {
-      const vecContour = dedup.map(([x, z]) => new Vector2(x, z))
-      const triIndices = ShapeUtils.triangulateShape(vecContour, [])
-      for (const tri of triIndices) {
-        const a = dedup[tri[0]!]
-        const b = dedup[tri[1]!]
-        const c = dedup[tri[2]!]
-        if (!a || !b || !c) continue
-        const triCcw = normalizeConvexCcw([a, b, c])
-        if (!triCcw) continue
-        concaveTris.push({
-          ccw: triCcw,
-          minX: Math.min(a[0], b[0], c[0]),
-          maxX: Math.max(a[0], b[0], c[0]),
-          minZ: Math.min(a[1], b[1], c[1]),
-          maxZ: Math.max(a[1], b[1], c[1]),
-        })
-      }
+  if (!convexCcw && poly.length >= 3) {
+    const vecContour = poly.map(([x, z]) => new Vector2(x, z))
+    const triIndices = ShapeUtils.triangulateShape(vecContour, [])
+    for (const tri of triIndices) {
+      const a = poly[tri[0]!]
+      const b = poly[tri[1]!]
+      const c = poly[tri[2]!]
+      if (!a || !b || !c) continue
+      const triCcw = normalizeConvexCcw([a, b, c])
+      if (!triCcw) continue
+      concaveTris.push({
+        ccw: triCcw,
+        minX: Math.min(a[0], b[0], c[0]),
+        maxX: Math.max(a[0], b[0], c[0]),
+        minZ: Math.min(a[1], b[1], c[1]),
+        maxZ: Math.max(a[1], b[1], c[1]),
+      })
     }
   }
 
@@ -1350,11 +1599,14 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
   if (params.includeSkirt !== false) {
     const safeMinY = Number.isFinite(minY) ? minY : 0
     const baseY = safeNum(params.baseDatumY, Math.min(-0.6, safeMinY - 0.5), -1e4, 1e4)
+    const effectiveBaseY = Math.min(baseY, safeMinY - 0.02)
+    const outwardPositiveSign = signedArea2 >= 0
     const skirtPos: number[] = []
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i]!
       const b = poly[(i + 1) % poly.length]!
       const segLen = Math.hypot(b[0] - a[0], b[1] - a[1])
+      if (segLen < 1e-6) continue
       const subDiv = Math.max(1, Math.min(80, Math.ceil(segLen / res)))
       for (let s = 0; s < subDiv; s++) {
         const t0 = s / subDiv
@@ -1363,10 +1615,15 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
         const z0 = a[1] + (b[1] - a[1]) * t0
         const x1 = a[0] + (b[0] - a[0]) * t1
         const z1 = a[1] + (b[1] - a[1]) * t1
-        const y0 = Math.max(baseY, sampleSiteGradeElevation(cleanParams, x0, z0))
-        const y1 = Math.max(baseY, sampleSiteGradeElevation(cleanParams, x1, z1))
-        skirtPos.push(x0, y0, z0, x0, baseY, z0, x1, y1, z1)
-        skirtPos.push(x1, y1, z1, x0, baseY, z0, x1, baseY, z1)
+        const y0 = Math.max(effectiveBaseY, sampleSiteGradeElevation(cleanParams, x0, z0))
+        const y1 = Math.max(effectiveBaseY, sampleSiteGradeElevation(cleanParams, x1, z1))
+        if (outwardPositiveSign) {
+          skirtPos.push(x0, y0, z0, x1, y1, z1, x0, effectiveBaseY, z0)
+          skirtPos.push(x1, y1, z1, x1, effectiveBaseY, z1, x0, effectiveBaseY, z0)
+        } else {
+          skirtPos.push(x0, y0, z0, x0, effectiveBaseY, z0, x1, y1, z1)
+          skirtPos.push(x1, y1, z1, x0, effectiveBaseY, z0, x1, effectiveBaseY, z1)
+        }
       }
     }
     if (skirtPos.length > 0) {
@@ -1386,6 +1643,7 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
     const cMat = new LineBasicMaterial({ color: '#d6e3c2', transparent: true, opacity: 0.45 })
     const lines = new LineSegments(cGeo, cMat)
     lines.name = 'site-grade-contours'
+    lines.raycast = () => {}
     group.add(lines)
   }
 

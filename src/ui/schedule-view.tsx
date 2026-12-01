@@ -33,6 +33,9 @@ import {
 } from '../surfaces/tables'
 import SurfacesCutawayView from './assembly-cutaway-view'
 import { type SurfacesScheduleTab, useSurfacesUi } from './store'
+import { activeLevelOf, resolveBuildingId } from './surfaces-panel'
+
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const TABS: ReadonlyArray<{ id: SurfacesScheduleTab; label: string }> = [
   { id: 'rooms', label: 'Room Finish Schedule' },
@@ -83,6 +86,7 @@ export default function SurfacesScheduleView() {
   const createNodes = useScene((s) => s.createNodes)
   const updateNodes = useScene((s) => s.updateNodes)
   const selectedLevelId = useViewer((s) => s.selection.levelId)
+  const selectedBuildingId = useViewer((s) => s.selection.buildingId)
 
   const record = nodes as unknown as Readonly<Record<string, SceneNodeLike>>
   const climateZone = useSurfacesUi((s) => s.climateZone)
@@ -112,23 +116,62 @@ export default function SurfacesScheduleView() {
   ])
   const [recipeStatus, setRecipeStatus] = useState<string | null>(null)
 
+  const targetLevelId = activeLevelOf(nodes, selectedLevelId, selectedBuildingId)
+  const targetBuildingId = targetLevelId
+    ? resolveBuildingId(record, targetLevelId)
+    : selectedBuildingId && record[selectedBuildingId]?.type === 'building'
+      ? selectedBuildingId
+      : '__default__'
+
+  const hasAnySceneAssembly = useMemo(
+    () => Object.values(record).some((n) => Boolean(n && typeof n.type === 'string' && n.type === 'surfaces:assembly')),
+    [record],
+  )
   const sceneAssembly = useMemo(() => {
-    const allAsm = Object.values(record).filter((n) => n.type === 'surfaces:assembly')
-    return (selectedLevelId ? allAsm.find((n) => n.parentId === selectedLevelId) : undefined) ?? allAsm[0]
-  }, [record, selectedLevelId])
+    const allAsm = Object.values(record).filter(
+      (n): n is SceneNodeLike => Boolean(n && typeof n.type === 'string' && n.type === 'surfaces:assembly'),
+    )
+    return (
+      (targetLevelId ? allAsm.find((a) => a.parentId === targetLevelId) : undefined) ??
+      allAsm.find((a) => resolveBuildingId(record, a.parentId) === targetBuildingId) ??
+      (targetBuildingId === '__default__' ? allAsm[0] : allAsm.find((a) => resolveBuildingId(record, a.parentId) === '__default__'))
+    )
+  }, [record, targetLevelId, targetBuildingId])
   const effectiveClimateZone: ClimateZone =
     (sceneAssembly?.climateZone as ClimateZone | undefined) ?? climateZone
 
-  const schedule = useMemo(() => buildSurfacesSchedule(record, { climateZone: effectiveClimateZone }), [record, effectiveClimateZone])
-  const bom = useMemo(() => buildSurfacesBom(record, { climateZone: effectiveClimateZone, schedule }), [record, effectiveClimateZone, schedule])
-  const audit = useMemo(() => auditSceneSurfaces(record, { climateZone: effectiveClimateZone }), [record, effectiveClimateZone])
+  const schedule = useMemo(
+    () => buildSurfacesSchedule(record, hasAnySceneAssembly ? {} : { climateZone: effectiveClimateZone }),
+    [record, hasAnySceneAssembly, effectiveClimateZone],
+  )
+  const bom = useMemo(
+    () => buildSurfacesBom(record, { ...(hasAnySceneAssembly ? {} : { climateZone: effectiveClimateZone }), schedule }),
+    [record, hasAnySceneAssembly, effectiveClimateZone, schedule],
+  )
+  const audit = useMemo(
+    () => auditSceneSurfaces(record, hasAnySceneAssembly ? {} : { climateZone: effectiveClimateZone }),
+    [record, hasAnySceneAssembly, effectiveClimateZone],
+  )
   const allSkus = useMemo(() => listMaterialSkus(), [])
 
   const recipes = useMemo(() => {
-    const custom: Record<string, SurfaceJobRecipe> = {}
+    const custom = Object.create(null) as Record<string, SurfaceJobRecipe>
     for (const n of Object.values(record)) {
+      if (!n || typeof n.type !== 'string') continue
       if (n.type === 'surfaces:assembly' && n.customRecipes && typeof n.customRecipes === 'object') {
-        Object.assign(custom, n.customRecipes as Record<string, SurfaceJobRecipe>)
+        for (const [k, rawVal] of Object.entries(n.customRecipes as Record<string, unknown>)) {
+          if (FORBIDDEN_PROTO_KEYS.has(k)) continue
+          const v = rawVal as Partial<SurfaceJobRecipe> | null | undefined
+          if (
+            v &&
+            typeof v === 'object' &&
+            typeof v.id === 'string' &&
+            !FORBIDDEN_PROTO_KEYS.has(v.id) &&
+            Array.isArray(v.rules)
+          ) {
+            custom[k] = v as SurfaceJobRecipe
+          }
+        }
       }
     }
     return listSurfaceRecipes(domainFilter === 'all' ? undefined : domainFilter, custom)
@@ -180,11 +223,9 @@ export default function SurfacesScheduleView() {
     })
   }, [selectedRecipe, sandboxSqft, sandboxPerimLf, sandboxOpenings])
 
-  const saveCustomRecipe = () => {
-    const cleanId = newRecipeId.trim()
-    if (!cleanId || draftRules.length === 0) return
+  const resolvedDraftIds = useMemo(() => {
     const usedIds = new Set<string>()
-    const resolvedIds: string[] = draftRules.map((r, idx) => {
+    return draftRules.map((r, idx) => {
       const base = r.id.trim() || `mat_${idx + 1}`
       let candidate = base
       let suffix = 2
@@ -195,36 +236,62 @@ export default function SurfacesScheduleView() {
       usedIds.add(candidate)
       return candidate
     })
+  }, [draftRules])
+
+  const saveCustomRecipe = () => {
+    const cleanId = newRecipeId.trim()
+    if (!cleanId) {
+      setRecipeStatus('Error: Recipe ID is required.')
+      return
+    }
+    if (['__proto__', 'constructor', 'prototype'].includes(cleanId)) {
+      setRecipeStatus(`Error: Reserved recipe ID "${cleanId}" is not allowed.`)
+      return
+    }
+    if (draftRules.length === 0) {
+      setRecipeStatus('Error: Add at least one material rule before saving.')
+      return
+    }
+    const invalidFactorRule = draftRules.find(
+      (r) => typeof r.factor !== 'number' || !Number.isFinite(r.factor) || r.factor <= 0,
+    )
+    if (invalidFactorRule) {
+      setRecipeStatus(
+        `Error: Material rule "${invalidFactorRule.id.trim() || 'unnamed'}" must have a positive factor (> 0).`,
+      )
+      return
+    }
+    const resolvedIds = resolvedDraftIds
     const sanitizedRules: MaterialRule[] = draftRules.map(({ _rowKey: _ignored, ...r }, idx) => {
       const rawParent = r.driver === 'parent-rule-qty' ? r.parentRuleId?.trim() : undefined
       const parentIdx = rawParent
-        ? draftRules.findIndex((cand, j) => j < idx && (cand.id.trim() || `mat_${j + 1}`) === rawParent)
+        ? resolvedIds.findIndex((candId, j) => j < idx && (candId === rawParent || draftRules[j]!.id.trim() === rawParent))
         : -1
       const validParent = parentIdx >= 0 ? resolvedIds[parentIdx] : undefined
       return {
         ...r,
         id: resolvedIds[idx]!,
         parentRuleId: validParent,
-        factor: typeof r.factor === 'number' && Number.isFinite(r.factor) && r.factor >= 0 ? r.factor : 1,
+        factor: r.factor,
       }
     })
     const missingParent = sanitizedRules.find((r) => r.driver === 'parent-rule-qty' && !r.parentRuleId)
     if (missingParent) {
-      setRecipeStatus(`Select a prior parent rule for "${missingParent.id}" before saving.`)
+      setRecipeStatus(`Error: Select a prior parent rule for "${missingParent.id}" before saving.`)
       return
     }
     try {
       const outcome = surfacesAgentOperations.surfaces_define_recipe(
         nodes,
         {
-          levelId: selectedLevelId ?? undefined,
+          levelId: targetLevelId ?? undefined,
           recipeId: cleanId,
           domain: newRecipeDomain,
           label: newRecipeLabel.trim() || cleanId,
           defaultWastePct: Math.max(0, Math.min(50, Number.isFinite(newRecipeWaste) ? newRecipeWaste : 10)),
           rules: sanitizedRules,
         },
-        { activeLevelId: selectedLevelId ?? null },
+        { activeLevelId: targetLevelId },
       )
       runAsSingleSceneHistoryStep(useScene, () => {
         if (outcome.changes.create?.length) createNodes(outcome.changes.create as never)
@@ -232,6 +299,9 @@ export default function SurfacesScheduleView() {
           updateNodes(outcome.changes.update.map((u) => ({ id: u.id, data: u.patch })) as never)
         }
       })
+      if (domainFilter !== 'all' && domainFilter !== newRecipeDomain) {
+        setDomainFilter(newRecipeDomain)
+      }
       setSelectedRecipeId(outcome.result.recipeId)
       setRecipeStatus(`Saved recipe "${outcome.result.recipeId}" (${outcome.result.ruleCount} material rule(s)) to scene.`)
     } catch (err) {
@@ -389,13 +459,26 @@ export default function SurfacesScheduleView() {
                   <option key={d} value={d}>{DOMAIN_LABELS[d]}</option>
                 ))}
               </select>
-              <input type="number" value={newRecipeWaste} onChange={(e) => setNewRecipeWaste(Number(e.target.value) || 0)} title="Waste %" style={inputStyle} />
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={newRecipeWaste}
+                onChange={(e) => {
+                  const v = e.target.valueAsNumber
+                  setNewRecipeWaste(Number.isFinite(v) ? Math.max(0, Math.min(50, v)) : 0)
+                }}
+                title="Waste %"
+                style={inputStyle}
+              />
             </div>
             {draftRules.map((rule, idx) => {
-              const parentCandidates = draftRules.filter((other, j) => j < idx && other.id.trim().length > 0)
+              const parentCandidates = draftRules
+                .map((other, j) => ({ rowKey: other._rowKey, resolvedId: resolvedDraftIds[j]!, idx: j }))
+                .filter((item) => item.idx < idx)
               return (
               <div key={rule._rowKey} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '100px 1.6fr 1fr 70px 60px', gap: 6 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '100px 1.6fr 1fr 70px auto 60px', gap: 6, alignItems: 'center' }}>
                 <input
                   value={rule.id}
                   onChange={(e) => {
@@ -434,7 +517,7 @@ export default function SurfacesScheduleView() {
                               driver: nextDriver,
                               parentRuleId:
                                 nextDriver === 'parent-rule-qty'
-                                  ? (r.parentRuleId ?? parentCandidates[0]?.id)
+                                  ? (r.parentRuleId ?? parentCandidates[0]?.resolvedId)
                                   : undefined,
                             }
                           : r,
@@ -448,7 +531,7 @@ export default function SurfacesScheduleView() {
                 <input
                   type="number"
                   step="0.1"
-                  min="0"
+                  min="0.01"
                   value={rule.factor ?? 1}
                   onChange={(e) => {
                     const n = e.target.valueAsNumber
@@ -456,6 +539,21 @@ export default function SurfacesScheduleView() {
                   }}
                   style={inputStyle}
                 />
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, whiteSpace: 'nowrap', cursor: 'pointer' }}
+                  title="Apply recipe waste %"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(rule.applyWaste)}
+                    onChange={(e) =>
+                      setDraftRules((rs) =>
+                        rs.map((r, i) => (i === idx ? { ...r, applyWaste: e.target.checked } : r)),
+                      )
+                    }
+                  />
+                  <span>Waste</span>
+                </label>
                 <button
                   type="button"
                   onClick={() => {
@@ -489,7 +587,7 @@ export default function SurfacesScheduleView() {
                   >
                     <option value="">-- select parent rule --</option>
                     {parentCandidates.map((cand) => (
-                      <option key={cand._rowKey} value={cand.id}>{cand.id}</option>
+                      <option key={cand.rowKey} value={cand.resolvedId}>{cand.resolvedId}</option>
                     ))}
                   </select>
                 </div>
@@ -505,7 +603,15 @@ export default function SurfacesScheduleView() {
                   setNextRowSeq((n) => n + 1)
                   setDraftRules((rs) => [
                     ...rs,
-                    { _rowKey: `row_${seq}`, id: `mat_${seq}`, skuId: allSkus[0]?.id ?? 'pt-primer-pva', role: 'consumable' as MaterialRole, driver: 'net-area-sqft', factor: 1, applyWaste: false },
+                    {
+                      _rowKey: `row_${seq}`,
+                      id: `mat_${seq}`,
+                      skuId: allSkus[0]?.id ?? 'pt-primer-pva',
+                      role: 'primary' as MaterialRole,
+                      driver: 'net-area-sqft',
+                      factor: 1,
+                      applyWaste: true,
+                    },
                   ])
                 }}
                 style={{ ...inputStyle, cursor: 'pointer' }}
@@ -711,8 +817,18 @@ export default function SurfacesScheduleView() {
         <SurfacesCutawayView
           preset={cutawayPreset}
           sidingKind={(sceneAssembly?.exteriorSiding as SidingKind | undefined) ?? exteriorSiding}
-          sheathingKind={(sceneAssembly?.exteriorSheathing as SheathingKind | undefined) ?? exteriorSheathing}
-          insulationKind={schedule.insulationSummary.wallInsulationKind}
+          sheathingKind={
+            cutawayPreset === 'exterior-wall' || cutawayPreset === 'stone-veneer-wall'
+              ? ((sceneAssembly?.exteriorSheathing as SheathingKind | undefined) ?? exteriorSheathing)
+              : undefined
+          }
+          insulationKind={
+            cutawayPreset === 'roof-attic-stack'
+              ? schedule.insulationSummary.atticInsulationKind
+              : cutawayPreset === 'exterior-wall' || cutawayPreset === 'stone-veneer-wall'
+                ? schedule.insulationSummary.wallInsulationKind
+                : undefined
+          }
           roofingKind={(sceneAssembly?.roofMaterial as RoofingKind | undefined) ?? roofMaterial}
           onChangePreset={setCutawayPreset}
         />

@@ -92,8 +92,40 @@ const RoomKind = z.enum([
   'laundry', 'mudroom', 'utility', 'garage', 'closet', 'pantry', 'exterior', 'other',
 ])
 
+const RESERVED_RECIPE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const SafeRecipeIdentifier = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((id) => !RESERVED_RECIPE_KEYS.has(id), {
+    message: 'Identifier must not be __proto__, constructor, or prototype.',
+  })
+
+const MaterialRuleConditionInput = z
+  .object({
+    wetArea: z.boolean().optional(),
+    fireRated: z.boolean().optional(),
+    includePrimer: z.boolean().optional(),
+    needsLeveling: z.boolean().optional(),
+    requiresIceShield: z.boolean().optional(),
+    minFinishLevel: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).optional(),
+    minOverhangIn: z.number().min(0).optional(),
+    installMethods: z
+      .array(z.enum(['nail-down', 'glue-down', 'float', 'click-lock', 'stretch', 'thinset', 'coat']))
+      .optional(),
+    substrateWood: z.boolean().optional(),
+    substrateConcrete: z.boolean().optional(),
+    isTwoCmSlab: z.boolean().optional(),
+    hasCrawlspace: z.boolean().optional(),
+    needsVaporBarrier: z.boolean().optional(),
+    needsSealer: z.boolean().optional(),
+    hasTexture: z.boolean().optional(),
+  })
+  .strict()
+
 const MaterialRuleInput = z.object({
-  id: z.string().min(1),
+  id: SafeRecipeIdentifier,
   skuId: z.string().min(1),
   role: z.enum([
     'primary', 'substrate', 'underlayment', 'waterproofing', 'wrb', 'primer',
@@ -111,6 +143,10 @@ const MaterialRuleInput = z.object({
   coverageOverride: z.number().positive().optional(),
   applyWaste: z.boolean().optional(),
   wastePctOverride: z.number().min(0).max(100).optional(),
+  scaleBy: z.enum(['coats', 'layers', 'finish-compound', 'finish-tape', 'pattern-waste', 'thickness-in']).optional(),
+  rounding: z.enum(['ceil', 'tenth', 'exact']).optional(),
+  minQuantity: z.number().min(0).optional(),
+  when: MaterialRuleConditionInput.optional(),
   formulaNote: z.string().optional(),
 })
 
@@ -141,14 +177,23 @@ export const surfacesAgentTools: PluginAgentTools = {
       runsIn: 'operation',
       input: {
         levelId: z.string().optional(),
-        climateZone: ClimateZone.default('4A'),
-        drywallFinishLevel: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).default(4),
-        paintTier: z.enum(['builder', 'mid-tier', 'premium-pro']).default('mid-tier'),
-        exteriorSiding: SidingKind.default('fiber-cement-lap'),
+        climateZone: ClimateZone.optional().describe('IECC climate zone (inherits blueprint envelope plan when omitted, else defaults to 4A).'),
+        drywallFinishLevel: z
+          .union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)])
+          .optional()
+          .describe('GA-214 drywall finish level 0-5 (inherits blueprint envelope plan when omitted, else defaults to 4).'),
+        paintTier: z
+          .enum(['builder', 'mid-tier', 'premium-pro'])
+          .optional()
+          .describe('Paint quality tier (inherits blueprint envelope plan when omitted, else defaults to mid-tier).'),
+        exteriorSiding: SidingKind.optional().describe('Exterior cladding material (inherits blueprint envelope plan when omitted, else defaults to fiber-cement-lap).'),
         exteriorSheathing: SheathingKind.default('osb-7/16'),
-        roofMaterial: RoofingKind.default('asphalt-architectural'),
-        counterMaterial: StoneSlabKind.default('granite-polished'),
-        includeStoneVeneerAccent: z.boolean().default(true),
+        roofMaterial: RoofingKind.optional().describe('Pitched roof material (inherits blueprint envelope plan when omitted, else defaults to asphalt-architectural).'),
+        counterMaterial: StoneSlabKind.optional().describe('Default kitchen countertop stone slab (inherits blueprint envelope plan when omitted, else defaults to granite-polished).'),
+        includeStoneVeneerAccent: z
+          .boolean()
+          .optional()
+          .describe('Include architectural stone veneer accent wall (inherits blueprint envelope plan when omitted, defaults to false when blueprint context exists, else true).'),
         stoneVeneerKind: StoneVeneerKind.optional(),
         includeInsulation: z.boolean().default(true),
         includeCountertops: z.boolean().default(true),
@@ -183,12 +228,16 @@ export const surfacesAgentTools: PluginAgentTools = {
         jobDomain: z.enum(['drywall', 'paint', 'sheathing', 'siding', 'stone-veneer', 'tiling', 'wall-paneling', 'plaster', 'trim']).default('drywall'),
         roomName: z.string().default('Living Room'),
         roomKind: RoomKind.default('living'),
-        drywallBoard: DrywallBoard.default('standard-1/2'),
+        drywallBoard: DrywallBoard.optional().describe('Gypsum board type (auto-selects Type X for garages, mold-resistant for wet rooms, or 5/8" sag-resistant for 24" OC when omitted).'),
+        drywallSheetSize: z.enum(['4x8', '4x10', '4x12']).optional(),
         drywallFinishLevel: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).default(4),
+        drywallTexture: z.enum(['smooth', 'orange-peel', 'knockdown', 'skip-trowel', 'popcorn', 'level-5-skim']).optional(),
         drywallLayers: z.number().int().min(1).max(3).optional(),
+        studSpacing: z.enum(['16oc', '24oc']).optional(),
         includePaint: z.boolean().optional(),
         paintType: PaintType.optional().describe('Paint system type (defaults to exterior-acrylic for exterior walls, interior-latex for interior).'),
-        paintFinish: PaintFinish.default('eggshell'),
+        paintFinish: PaintFinish.optional().describe('Paint sheen (auto-selects satin/semi-gloss for wet/trim rooms or eggshell for living spaces when omitted).'),
+        paintTier: z.enum(['builder', 'mid-tier', 'premium-pro']).optional(),
         paintCoats: z.number().int().min(1).max(4).default(2),
         includePrimer: z.boolean().default(true),
         colorHex: z.string().optional().describe('Optional hex color override (defaults to #f1efe8 for interior paint, natural material color for siding).'),
@@ -231,10 +280,15 @@ export const surfacesAgentTools: PluginAgentTools = {
       runsIn: 'operation',
       input: {
         levelId: z.string().optional(),
+        roomId: z.string().optional(),
         name: z.string().optional(),
         roomName: z.string().default('Living Room'),
         roomKind: RoomKind.default('living'),
         polygon: z.array(Vec2).min(3).default([[0, 0], [4, 0], [4, 4], [0, 4]]),
+        elevationY: z.number().min(-5).max(20).optional(),
+        ceilingHeightM: z.number().min(1.5).max(8).optional(),
+        explicitAreaSqft: z.number().min(0).optional(),
+        colorHex: z.string().optional(),
         jobDomain: z.enum(['flooring', 'tiling', 'decking', 'ceiling']).default('flooring'),
         flooringKind: FlooringKind.default('solid-hardwood'),
         installMethod: z.enum(['nail-down', 'glue-down', 'float', 'click-lock', 'stretch', 'thinset', 'coat']).optional(),
@@ -248,7 +302,10 @@ export const surfacesAgentTools: PluginAgentTools = {
         tilePattern: z.enum(['straight-stack', 'brick-offset', 'diagonal', 'herringbone', 'chevron', 'versailles']).default('brick-offset'),
         groutKind: z.enum(['sanded', 'unsanded', 'epoxy']).default('sanded'),
         deckingKind: DeckingKind.default('composite-trex'),
-        includeBackerBoard: z.boolean().default(true),
+        includeBackerBoard: z
+          .boolean()
+          .optional()
+          .describe('Include cement backer board / uncoupling substrate (defaults to false for pool-waterline, true otherwise).'),
         includeWaterproofing: z
           .boolean()
           .optional()
@@ -260,6 +317,7 @@ export const surfacesAgentTools: PluginAgentTools = {
           .describe('Include ceiling surface (defaults to false for exterior decking, true for interior rooms/ceilings).'),
         ceilingSystem: CeilingSystemKind.optional().describe('Ceiling system (defaults to act-drop-2x2 for non-garage ceiling jobs, drywall-flat otherwise).'),
         ceilingDrywallBoard: DrywallBoard.optional(),
+        ceilingPaintFinish: PaintFinish.optional(),
         includeTrimPackage: z.boolean().default(false),
         trimPackage: TrimPackageKind.default('craftsman-square'),
         customRecipeId: z.string().optional(),
@@ -297,6 +355,7 @@ export const surfacesAgentTools: PluginAgentTools = {
         includeRidgeVent: z.boolean().optional(),
         hasSoffitIntake: z.boolean().optional(),
         pipeBoots: z.number().int().min(0).max(30).default(2),
+        colorHex: z.string().optional(),
         customRecipeId: z.string().optional(),
         recipeOverride: z.record(z.string(), z.unknown()).optional(),
       },
@@ -324,6 +383,7 @@ export const surfacesAgentTools: PluginAgentTools = {
         hasSupportBrackets: z.boolean().default(true),
         sealed: z.boolean().default(true),
         includeBacksplash: z.boolean().optional(),
+        colorHex: z.string().optional(),
         customRecipeId: z.string().optional(),
         recipeOverride: z.record(z.string(), z.unknown()).optional(),
       },
@@ -337,7 +397,7 @@ export const surfacesAgentTools: PluginAgentTools = {
       runsIn: 'operation',
       input: {
         levelId: z.string().optional(),
-        recipeId: z.string().trim().min(1),
+        recipeId: SafeRecipeIdentifier,
         domain: z.enum(['drywall', 'paint', 'insulation', 'sheathing', 'siding', 'stone-veneer', 'stone-slab', 'flooring', 'tiling', 'roofing', 'wall-paneling', 'plaster', 'ceiling', 'decking', 'trim']),
         substrate: z.enum(['wall-interior', 'wall-exterior', 'wall-cavity', 'ceiling', 'attic', 'floor', 'subfloor', 'roof', 'countertop', 'backsplash', 'wet-wall', 'hearth', 'rim-joist', 'crawlspace', 'deck', 'soffit-fascia', 'trim']).default('wall-interior'),
         label: z.string().trim().min(1),

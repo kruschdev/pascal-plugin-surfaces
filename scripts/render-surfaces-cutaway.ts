@@ -191,17 +191,39 @@ const html = `<!doctype html>
       grid.appendChild(panel);
     }
 
-    document.title = 'READY:5';
-    await fetch('/done');
+` +
+  '    document.title = `READY:${shots.length}`;\n' +
+  `    await fetch('/done');
   </script>
 </body>
 </html>`
 
+function resolveSafeStaticFile(baseDir: string, rawRelPath: string): string | null {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(rawRelPath)
+  } catch {
+    return null
+  }
+  const resolvedBase = path.resolve(baseDir)
+  const full = path.resolve(resolvedBase, decoded.replace(/^\/+/, ''))
+  if (full !== resolvedBase && !full.startsWith(`${resolvedBase}${path.sep}`)) {
+    return null
+  }
+  try {
+    return fs.statSync(full).isFile() ? full : null
+  } catch {
+    return null
+  }
+}
+
 let resolveDone: () => void = () => {}
 let doneReceived = false
-const donePromise = new Promise<void>((r) => {
+let donePromise = new Promise<void>((r) => {
   resolveDone = r
 })
+
+const threeDir = path.join(rootDir, 'node_modules', 'three')
 
 const server = Bun.serve({
   port: 0,
@@ -212,19 +234,19 @@ const server = Bun.serve({
       return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
     }
     if (url.pathname.startsWith('/three/')) {
-      const rel = url.pathname.slice('/three/'.length)
-      const full = path.join(rootDir, 'node_modules', 'three', rel)
-      if (fs.existsSync(full)) {
+      const full = resolveSafeStaticFile(threeDir, url.pathname.slice('/three/'.length))
+      if (full) {
         return new Response(Bun.file(full), {
           headers: { 'content-type': 'application/javascript; charset=utf-8' },
         })
       }
     }
     if (url.pathname.startsWith('/cad/')) {
-      const rel = url.pathname.slice('/cad/'.length)
-      const full = path.join(cadDir, rel)
-      if (fs.existsSync(full)) {
-        return new Response(Bun.file(full))
+      const full = resolveSafeStaticFile(cadDir, url.pathname.slice('/cad/'.length))
+      if (full) {
+        return new Response(Bun.file(full), {
+          headers: { 'content-type': 'model/gltf-binary' },
+        })
       }
     }
     if (url.pathname === '/done') {
@@ -239,7 +261,12 @@ const server = Bun.serve({
 const chromeBin = process.env.CHROME_BIN || '/usr/bin/google-chrome'
 const angleBackend = process.env.CHROME_ANGLE || 'gl-egl'
 
+let abortedBySignal = false
+
 async function runChrome(angle: string): Promise<{ code: number; stderr: string }> {
+  if (fs.existsSync(outImg)) {
+    fs.unlinkSync(outImg)
+  }
   const proc = Bun.spawn(
     [
       chromeBin,
@@ -257,35 +284,48 @@ async function runChrome(angle: string): Promise<{ code: number; stderr: string 
     ],
     { stdout: 'ignore', stderr: 'pipe' },
   )
-  const timer = setTimeout(() => {
+  const killProc = () => {
     try {
       proc.kill('SIGKILL')
     } catch {}
-  }, 60_000)
+  }
+  const onSignal = () => {
+    abortedBySignal = true
+    killProc()
+  }
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
+  const timer = setTimeout(killProc, 60_000)
   try {
-    const code = await proc.exited
-    const stderr = await new Response(proc.stderr).text()
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
     return { code, stderr }
   } finally {
     clearTimeout(timer)
-    try {
-      proc.kill('SIGKILL')
-    } catch {}
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
+    killProc()
   }
 }
 
 try {
   let res = await runChrome(angleBackend)
+  if (abortedBySignal) process.exit(130)
   if ((res.code !== 0 || !doneReceived) && angleBackend !== 'swiftshader') {
     console.warn(`ANGLE=${angleBackend} incomplete; retrying with swiftshader...`)
     doneReceived = false
+    donePromise = new Promise<void>((r) => {
+      resolveDone = r
+    })
     res = await runChrome('swiftshader')
+  }
+  if (!doneReceived) {
+    throw new Error('Timed out waiting for /done from headless cutaway renderer')
   }
   if (res.code !== 0 || !fs.existsSync(outImg)) {
     console.error('Chrome cutaway render failed:', res.stderr)
     process.exit(1)
   }
-  if (doneReceived) await donePromise
+  await donePromise
   console.log(`Rendered 7-panel stepped cutaway showcase (${Math.round(fs.statSync(outImg).size / 1024)} KB) at ${outImg}`)
 } finally {
   server.stop(true)

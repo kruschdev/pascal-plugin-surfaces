@@ -16,11 +16,15 @@ if (typeof globalThis.FileReader === 'undefined') {
   globalThis.FileReader = class {
     result: ArrayBuffer | null = null
     onloadend: (() => void) | null = null
+    onerror: ((err: unknown) => void) | null = null
     readAsArrayBuffer(blob: Blob) {
-      blob.arrayBuffer().then((buf) => {
-        this.result = buf
-        this.onloadend?.()
-      })
+      blob
+        .arrayBuffer()
+        .then((buf) => {
+          this.result = buf
+          this.onloadend?.()
+        })
+        .catch((err) => this.onerror?.(err))
     }
   }
 }

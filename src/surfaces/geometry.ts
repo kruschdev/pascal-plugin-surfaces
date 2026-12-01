@@ -252,20 +252,39 @@ function analyzeRoofSegment(seg: CanonicalRoofSegment, hostLevelId?: string | nu
   }
 }
 
-function detectCrossTradeContext(nodes: Readonly<Record<string, SceneNodeLike>>): CrossTradeSurfaceContext {
+export function resolveBuildingId(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  startId?: string | null,
+): string | null {
+  if (!startId || !Object.hasOwn(nodes, startId)) return null
+  let cur: SceneNodeLike | undefined = nodes[startId]
+  const visited = new Set<string>()
+  while (cur && !visited.has(cur.id)) {
+    visited.add(cur.id)
+    if (cur.type === 'building') return cur.id
+    cur =
+      typeof cur.parentId === 'string' && cur.parentId && Object.hasOwn(nodes, cur.parentId)
+        ? nodes[cur.parentId]
+        : undefined
+  }
+  return null
+}
+
+function detectCrossTradeContext(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  levelIdFilter?: string | null,
+  primaryLevelId?: string | null,
+): CrossTradeSurfaceContext {
   let studSpacingIn: 16 | 24 = 16
   let exteriorStudDepth: '2x4' | '2x6' = '2x6'
-  let hasStructuralAssembly = false
   let plumbingVentStackCount = 0
   let exteriorElectricalBoxCount = 0
+  const structuralAssemblies: SceneNodeLike[] = []
 
   for (const n of Object.values(nodes)) {
     if (n.visible === false) continue
     if (n.type === 'structural:assembly') {
-      hasStructuralAssembly = true
-      if (n.studSpacingIn === 24) studSpacingIn = 24
-      if (n.studSize === '2x4') exteriorStudDepth = '2x4'
-      else if (n.studSize === '2x6') exteriorStudDepth = '2x6'
+      structuralAssemblies.push(n)
     } else if (n.type === 'plumbing:pipe-run') {
       const sys = String(n.system ?? '').toLowerCase()
       if (sys.includes('vent')) plumbingVentStackCount += 1
@@ -274,6 +293,42 @@ function detectCrossTradeContext(nodes: Readonly<Record<string, SceneNodeLike>>)
       if (kind.includes('receptacle') || kind.includes('switch') || kind.includes('outlet')) {
         exteriorElectricalBoxCount += 1
       }
+    }
+  }
+
+  const hasStructuralAssembly = structuralAssemblies.length > 0
+  if (hasStructuralAssembly) {
+    let preferredAssemblies: SceneNodeLike[] = []
+    if (levelIdFilter) {
+      preferredAssemblies = structuralAssemblies.filter((n) => belongsToLevel(nodes, n, levelIdFilter))
+      if (preferredAssemblies.length === 0) {
+        const targetBldgId = resolveBuildingId(nodes, levelIdFilter)
+        if (targetBldgId) {
+          preferredAssemblies = structuralAssemblies.filter((n) => resolveBuildingId(nodes, n.id) === targetBldgId)
+        }
+      }
+    } else if (structuralAssemblies.length > 1) {
+      const nonGarageBldgAssemblies = structuralAssemblies.filter((n) => {
+        const bId = resolveBuildingId(nodes, n.id)
+        if (!bId) return false
+        const bName = String(nodes[bId]?.name ?? '')
+        return !/\b(garage|carport|shed|outbuilding|accessory)\b/i.test(bName)
+      })
+      if (nonGarageBldgAssemblies.length > 0) {
+        preferredAssemblies = nonGarageBldgAssemblies
+      } else if (primaryLevelId) {
+        const primaryBldgId = resolveBuildingId(nodes, primaryLevelId)
+        if (primaryBldgId) {
+          preferredAssemblies = structuralAssemblies.filter((n) => resolveBuildingId(nodes, n.id) === primaryBldgId)
+        }
+      }
+    }
+    const effectiveAssemblies = preferredAssemblies.length > 0 ? preferredAssemblies : structuralAssemblies
+    for (const n of effectiveAssemblies) {
+      if (n.studSpacingIn === 24) studSpacingIn = 24
+      else if (n.studSpacingIn === 16) studSpacingIn = 16
+      if (n.studSize === '2x4') exteriorStudDepth = '2x4'
+      else if (n.studSize === '2x6') exteriorStudDepth = '2x6'
     }
   }
 
@@ -469,8 +524,10 @@ export function extractBuildingSurfaceAnatomy(
       openingPerimeterLf = round2(openingPerimeterLf)
       const netAreaSqft = round2(Math.max(0, grossAreaSqft - openingAreaSqft))
 
-      // Attribute opening deductions to adjacent interior room(s)
-      for (const adj of [leftRoom, rightRoom]) {
+      // Attribute opening deductions to adjacent interior room(s) (deduplicated for interior stub/wing walls)
+      const uniqueAdjRooms =
+        leftRoom && rightRoom && leftRoom.id === rightRoom.id ? [leftRoom] : [leftRoom, rightRoom]
+      for (const adj of uniqueAdjRooms) {
         if (!adj) continue
         roomOpeningArea.set(adj.id, (roomOpeningArea.get(adj.id) ?? 0) + openingAreaSqft)
         roomOpeningCount.set(adj.id, (roomOpeningCount.get(adj.id) ?? 0) + w.openings.length)
@@ -573,15 +630,18 @@ export function extractBuildingSurfaceAnatomy(
             : 26.57
       const pitchRad = (pitchDeg * Math.PI) / 180
       const yaw = typeof n.rotation === 'number' && Number.isFinite(n.rotation) ? n.rotation : 0
+      const cx = typeof pos[0] === 'number' && Number.isFinite(pos[0]) ? pos[0] : 0
+      const eaveY = typeof pos[1] === 'number' && Number.isFinite(pos[1]) ? pos[1] : levelHeightM
+      const cz = typeof pos[2] === 'number' && Number.isFinite(pos[2]) ? pos[2] : 0
       seenRoofIds.add(n.id)
       roofPlanes.push(
         analyzeRoofSegment({
           id: n.id,
           levelId: lvlId,
           adoptedFromWallLessLevel: false,
-          cx: typeof pos[0] === 'number' ? pos[0] : 0,
-          cz: typeof pos[2] === 'number' ? pos[2] : 0,
-          eaveY: typeof pos[1] === 'number' ? pos[1] : levelHeightM,
+          cx,
+          cz,
+          eaveY,
           width: w,
           depth: d,
           wallHeightM: levelHeightM,
@@ -596,14 +656,14 @@ export function extractBuildingSurfaceAnatomy(
           effYaw: yaw,
           effCos: Math.cos(yaw),
           effSin: Math.sin(yaw),
-          peakY: (typeof pos[1] === 'number' ? pos[1] : levelHeightM) + (roofType === 'shed' ? d : d / 2) * Math.tan(pitchRad),
+          peakY: eaveY + (roofType === 'shed' ? d : d / 2) * Math.tan(pitchRad),
           overhangM: 0.35,
         }),
       )
     }
   }
 
-  const crossTrade = detectCrossTradeContext(nodes)
+  const crossTrade = detectCrossTradeContext(nodes, targetLevelId, anatomy.levelIds[0] ?? null)
 
   const totalExteriorWallNetSqft = round2(
     walls.filter((w) => w.isExterior).reduce((s, w) => s + w.netAreaSqft, 0),

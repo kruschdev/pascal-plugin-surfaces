@@ -355,20 +355,44 @@ export const BUILTIN_MATERIAL_CATALOG: Readonly<Record<string, MaterialSku>> = O
   BUILTIN_SKU_LIST.map((sku) => [sku.id, sku]),
 )
 
+function isValidMaterialSku(sku: unknown): sku is MaterialSku {
+  return Boolean(sku) && typeof sku === 'object' && typeof (sku as MaterialSku).unitMaterialUsd === 'number'
+}
+
 export function getMaterialSku(
   skuId: string,
   customSkus?: Readonly<Record<string, MaterialSku>>,
 ): MaterialSku | undefined {
-  return customSkus?.[skuId] ?? BUILTIN_MATERIAL_CATALOG[skuId]
+  if (typeof skuId !== 'string' || !skuId) return undefined
+  if (customSkus && typeof customSkus === 'object' && Object.hasOwn(customSkus, skuId)) {
+    const custom = customSkus[skuId]
+    if (isValidMaterialSku(custom)) return custom
+  }
+  if (Object.hasOwn(BUILTIN_MATERIAL_CATALOG, skuId)) {
+    const builtin = BUILTIN_MATERIAL_CATALOG[skuId]
+    if (isValidMaterialSku(builtin)) return builtin
+  }
+  return undefined
 }
 
 export function listMaterialSkus(
   domain?: SurfaceDomain,
   customSkus?: Readonly<Record<string, MaterialSku>>,
 ): MaterialSku[] {
-  const merged = customSkus
-    ? { ...BUILTIN_MATERIAL_CATALOG, ...customSkus }
-    : BUILTIN_MATERIAL_CATALOG
-  const all = Object.values(merged)
+  const byId = new Map<string, MaterialSku>()
+  for (const [k, s] of Object.entries(BUILTIN_MATERIAL_CATALOG)) {
+    if (Object.hasOwn(BUILTIN_MATERIAL_CATALOG, k) && isValidMaterialSku(s)) {
+      byId.set(k, s)
+    }
+  }
+  if (customSkus && typeof customSkus === 'object') {
+    for (const [k, s] of Object.entries(customSkus)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+      if (Object.hasOwn(customSkus, k) && isValidMaterialSku(s)) {
+        byId.set(k, s)
+      }
+    }
+  }
+  const all = [...byId.values()]
   return domain ? all.filter((s) => s.domain === domain) : all
 }

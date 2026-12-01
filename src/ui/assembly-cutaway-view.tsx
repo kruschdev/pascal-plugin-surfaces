@@ -58,19 +58,31 @@ const PRESET_OPTIONS: ReadonlyArray<{ id: CutawayPreset; label: string }> = [
   { id: 'exterior-deck-stack', label: '4-Layer Exterior Deck Stack' },
 ]
 
+type CutawayLegendOpts = NonNullable<Parameters<typeof getCutawayLegend>[1]>
+
 export default function SurfacesCutawayView({
   preset,
   sidingKind,
   sheathingKind,
   insulationKind,
+  drywallBoard,
+  paintColorHex,
+  tileMaterial,
   roofingKind,
+  ceilingSystem,
+  deckingKind,
   onChangePreset,
 }: {
   preset: CutawayPreset
   sidingKind?: SidingKind
   sheathingKind?: SheathingKind
   insulationKind?: InsulationKind
+  drywallBoard?: CutawayLegendOpts extends { drywallBoard?: infer T } ? T : string
+  paintColorHex?: string
+  tileMaterial?: CutawayLegendOpts extends { tileMaterial?: infer T } ? T : string
   roofingKind?: RoofingKind
+  ceilingSystem?: CutawayLegendOpts extends { ceilingSystem?: infer T } ? T : string
+  deckingKind?: CutawayLegendOpts extends { deckingKind?: infer T } ? T : string
   onChangePreset: (p: CutawayPreset) => void
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -85,7 +97,7 @@ export default function SurfacesCutawayView({
     const el = containerRef.current
     if (!el) return
 
-    const width = Math.max(320, el.clientWidth || 560)
+    const width = Math.max(1, el.clientWidth || 560)
     const height = 340
 
     const scene = new Scene()
@@ -97,14 +109,17 @@ export default function SurfacesCutawayView({
 
     let renderer: WebGLRenderer
     try {
-      renderer = new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+      renderer = new WebGLRenderer({ antialias: true, alpha: false })
     } catch (err) {
       setWebglError(err instanceof Error ? err.message : 'WebGL context unavailable.')
       return
     }
     setWebglError(null)
-    renderer.setSize(width, height)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    renderer.setSize(width, height, false)
+    renderer.domElement.style.width = '100%'
+    renderer.domElement.style.height = `${height}px`
+    renderer.domElement.style.display = 'block'
     el.innerHTML = ''
     el.appendChild(renderer.domElement)
 
@@ -148,10 +163,10 @@ export default function SurfacesCutawayView({
     const resizeObs =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
-            const w = Math.max(320, el.clientWidth || 560)
+            const w = Math.max(1, el.clientWidth || 560)
             camera.aspect = w / height
             camera.updateProjectionMatrix()
-            renderer.setSize(w, height)
+            renderer.setSize(w, height, false)
             renderer.render(scene, camera)
           })
         : null
@@ -207,23 +222,50 @@ export default function SurfacesCutawayView({
     }
     camera.updateProjectionMatrix()
 
-    const model = buildAssemblyCutawayCad({
+    const cadOpts = {
       preset,
       sidingKind,
       sheathingKind,
       insulationKind,
+      drywallBoard,
+      paintColorHex,
+      tileMaterial,
       roofingKind,
-    })
+      ceilingSystem,
+      deckingKind,
+    }
+    const model = buildAssemblyCutawayCad(cadOpts)
     model.rotation.y = rotYRef.current
     scene.add(model)
     modelRef.current = model
     renderer.render(scene, camera)
-  }, [preset, sidingKind, sheathingKind, insulationKind, roofingKind])
+  }, [
+    preset,
+    sidingKind,
+    sheathingKind,
+    insulationKind,
+    drywallBoard,
+    paintColorHex,
+    tileMaterial,
+    roofingKind,
+    ceilingSystem,
+    deckingKind,
+  ])
 
-  const legend = getCutawayLegend(preset)
+  const legend = getCutawayLegend(preset, {
+    sidingKind,
+    sheathingKind,
+    insulationKind,
+    drywallBoard,
+    paintColorHex,
+    tileMaterial,
+    roofingKind,
+    ceilingSystem,
+    deckingKind,
+  })
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%', minWidth: 0 }}>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {PRESET_OPTIONS.map((opt) => (
           <button

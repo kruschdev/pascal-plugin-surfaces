@@ -94,6 +94,22 @@ export function buildSurfacesRoofFinishFloorplan(
   _ctx: GeometryContext,
 ): FloorplanGeometry {
   const [cx, , cz] = node.position
+  const stroke = '#64748b'
+  if (node.roofType === 'conical') {
+    return {
+      kind: 'group',
+      children: [
+        {
+          kind: 'circle',
+          cx,
+          cy: cz,
+          r: Math.max(node.widthM, node.depthM) / 2,
+          stroke,
+          strokeWidth: 0.04,
+        },
+      ],
+    }
+  }
   const hw = node.widthM / 2
   const hd = node.depthM / 2
   const yaw = typeof node.rotation === 'number' && Number.isFinite(node.rotation) ? node.rotation : 0
@@ -109,7 +125,6 @@ export function buildSurfacesRoofFinishFloorplan(
     cx + lx * cos + lz * sin,
     cz - lx * sin + lz * cos,
   ])
-  const stroke = '#64748b'
   return {
     kind: 'group',
     children: corners.map((a, i) => {

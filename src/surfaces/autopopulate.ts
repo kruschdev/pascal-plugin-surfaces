@@ -13,15 +13,18 @@ import { belongsToLevel } from '@kruschdev/pascal-mep-kernel/anatomy'
 import {
   type BlueprintCounterSpec,
   type BlueprintRoomSurfacePlan,
+  type RoomPlumbingFixtureEvidence,
   defaultGroutForTileMaterial,
   defaultInstallMethodForFlooring,
+  detectRoomPlumbingFixtures,
   hasBlueprintSurfaceContext,
+  isPowderOrHalfBathName,
   resolveBlueprintEnvelopePlan,
   resolveBlueprintRoofPlan,
   resolveBlueprintRoomPlan,
   resolveBlueprintWallPlan,
 } from './blueprint-resolver'
-import { extractBuildingSurfaceAnatomy } from './geometry'
+import { extractBuildingSurfaceAnatomy, resolveBuildingId } from './geometry'
 import {
   CLIMATE_ZONE_SPECS,
   type ClimateZone,
@@ -89,14 +92,18 @@ function kitchenSlabDisplayLabel(slabKind: StoneSlabKind): string {
   return 'Sintered Porcelain'
 }
 
+function safeClimateZone(raw: unknown, fallback: ClimateZone = '4A'): ClimateZone {
+  return typeof raw === 'string' && Object.hasOwn(CLIMATE_ZONE_SPECS, raw) ? (raw as ClimateZone) : fallback
+}
+
 function defaultWallInsulationForZone(climateZone: ClimateZone, studDepth: '2x4' | '2x6'): InsulationKind {
-  const spec = CLIMATE_ZONE_SPECS[climateZone]
+  const spec = CLIMATE_ZONE_SPECS[safeClimateZone(climateZone)]
   if (studDepth === '2x4') return spec.ieccWallR >= 15 ? 'rockwool-thermal-r15' : 'fiberglass-batt-r13'
   return spec.ieccWallR >= 20 ? 'fiberglass-batt-r21' : 'fiberglass-batt-r19'
 }
 
 function defaultAtticInsulationForZone(climateZone: ClimateZone): InsulationKind {
-  const spec = CLIMATE_ZONE_SPECS[climateZone]
+  const spec = CLIMATE_ZONE_SPECS[safeClimateZone(climateZone)]
   if (spec.ieccAtticR >= 60) return 'blown-cellulose-r60'
   if (spec.ieccAtticR >= 49) return 'blown-cellulose-r49'
   return 'blown-cellulose-r38'
@@ -109,7 +116,7 @@ export function planSurfacesAutoPopulate(
   const envelopePlan = resolveBlueprintEnvelopePlan(nodes)
   const hasBlueprintContext = hasBlueprintSurfaceContext(nodes)
 
-  const climateZone: ClimateZone = options.climateZone ?? envelopePlan.climateZone ?? '4A'
+  const climateZone: ClimateZone = safeClimateZone(options.climateZone ?? envelopePlan.climateZone, '4A')
   const finishLevel: DrywallFinishLevel = options.drywallFinishLevel ?? envelopePlan.drywallFinishLevel ?? 4
   const paintTier: PaintQualityTier = options.paintTier ?? envelopePlan.paintTier ?? 'mid-tier'
   const exteriorSiding: SidingKind = options.exteriorSiding ?? envelopePlan.exteriorSiding ?? 'fiber-cement-lap'
@@ -134,12 +141,25 @@ export function planSurfacesAutoPopulate(
         ? [...anatomy.levelIds]
         : []
 
+  const RESERVED_RECIPE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const preservedCustomRecipes: Record<string, unknown> = {}
   const deleteIds: string[] = []
   if (clearExisting) {
     for (const n of Object.values(nodes)) {
-      if (!n.type.startsWith('surfaces:')) continue
+      if (!n.type.startsWith('surfaces:') || n.type === 'surfaces:site-grade') continue
       if (options.levelId && !belongsToLevel(nodes, n, options.levelId)) continue
       deleteIds.push(n.id)
+      if (n.type === 'surfaces:assembly' && n.customRecipes && typeof n.customRecipes === 'object' && !Array.isArray(n.customRecipes)) {
+        for (const [k, v] of Object.entries(n.customRecipes as Record<string, unknown>)) {
+          if (RESERVED_RECIPE_KEYS.has(k)) continue
+          Object.defineProperty(preservedCustomRecipes, k, {
+            value: v,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
+        }
+      }
     }
   }
 
@@ -176,15 +196,75 @@ export function planSurfacesAutoPopulate(
       : null
 
   const deleteSet = new Set(deleteIds)
-  const hasSurvivingAssembly = Object.values(nodes).some(
-    (n) => n.type === 'surfaces:assembly' && !deleteSet.has(n.id),
-  )
+  const coveredBuildingKeys = new Set<string>()
+  for (const n of Object.values(nodes)) {
+    if (n.type === 'surfaces:assembly' && !deleteSet.has(n.id)) {
+      coveredBuildingKeys.add(resolveBuildingId(nodes, n.id) ?? '__default_building__')
+    }
+  }
+
+  const survivingWallFinishKeys = new Set<string>()
+  const survivingFloorByRoomIdKeys = new Set<string>()
+  const survivingFloorByParentNameKeys = new Set<string>()
+  const survivingRoofHostIds = new Set<string>()
+  const survivingCounterKeys = new Set<string>()
+
+  if (!clearExisting) {
+    for (const n of Object.values(nodes)) {
+      if (deleteSet.has(n.id) || !n.type.startsWith('surfaces:')) continue
+      if (n.type === 'surfaces:wall-finish') {
+        if (typeof n.hostWallId === 'string' && n.hostWallId) {
+          survivingWallFinishKeys.add(`${n.hostWallId}::${String(n.side ?? 'interior')}::${String(n.jobDomain ?? 'drywall')}`)
+        }
+      } else if (n.type === 'surfaces:floor-finish') {
+        const jd = String(n.jobDomain ?? 'flooring')
+        const tak = String(n.tileAreaKind ?? 'floor')
+        if (typeof n.roomId === 'string' && n.roomId) {
+          survivingFloorByRoomIdKeys.add(`${n.roomId}::${jd}::${tak}`)
+        } else {
+          const pid = String(n.parentId ?? '')
+          const rn = String(n.roomName ?? '').trim().toLowerCase()
+          if (rn) survivingFloorByParentNameKeys.add(`${pid}::${rn}::${jd}::${tak}`)
+        }
+      } else if (n.type === 'surfaces:roof-finish') {
+        if (typeof n.hostRoofId === 'string' && n.hostRoofId) {
+          survivingRoofHostIds.add(n.hostRoofId)
+        }
+      } else if (n.type === 'surfaces:counter-slab') {
+        const pid = String(n.parentId ?? '')
+        const rn = String(n.roomName ?? '').trim().toLowerCase()
+        const app = String(n.application ?? 'kitchen-counter')
+        survivingCounterKeys.add(`${pid}::${rn}::${app}`)
+      }
+    }
+  }
+
+  const hasExistingFloorFinish = (
+    rId: string | undefined,
+    parentId: string,
+    rName: string,
+    jd: string,
+    tak: string,
+  ): boolean => {
+    if (clearExisting) return false
+    if (rId && survivingFloorByRoomIdKeys.has(`${rId}::${jd}::${tak}`)) return true
+    return survivingFloorByParentNameKeys.has(`${parentId}::${rName.trim().toLowerCase()}::${jd}::${tak}`)
+  }
 
   for (const lvlId of targetLevels) {
+    const levelBuildingKey = resolveBuildingId(nodes, lvlId) ?? '__default_building__'
+    const levelCrossTrade =
+      targetLevels.length > 1 || coveredBuildingKeys.size > 0
+        ? extractBuildingSurfaceAnatomy(nodes, lvlId).crossTrade
+        : anatomy.crossTrade
+    const levelStudSpacing = levelCrossTrade.studSpacingIn === 24 ? '24oc' : '16oc'
     const levelEnvelopePlan = resolveBlueprintEnvelopePlan(nodes, lvlId)
-    const levelClimateZone: ClimateZone = options.climateZone ?? levelEnvelopePlan.climateZone ?? climateZone
+    const levelClimateZone: ClimateZone = safeClimateZone(
+      options.climateZone ?? levelEnvelopePlan.climateZone,
+      climateZone,
+    )
     const levelZoneSpec = CLIMATE_ZONE_SPECS[levelClimateZone]
-    const levelWallInsul = defaultWallInsulationForZone(levelClimateZone, anatomy.crossTrade.exteriorStudDepth)
+    const levelWallInsul = defaultWallInsulationForZone(levelClimateZone, levelCrossTrade.exteriorStudDepth)
     const levelAtticInsul = defaultAtticInsulationForZone(levelClimateZone)
     const levelFinishLevel: DrywallFinishLevel =
       options.drywallFinishLevel ?? levelEnvelopePlan.drywallFinishLevel ?? finishLevel
@@ -206,8 +286,14 @@ export function planSurfacesAutoPopulate(
     const levelRoofs = anatomy.roofPlanes.filter((rp) => rp.levelId === lvlId || (rp.levelId === null && lvlId === topLevelId))
 
     // Pre-resolve blueprint room finish plans for all interior rooms on this level
-    const roomPlanById = new Map<string, { plan: BlueprintRoomSurfacePlan; hasBlueprintSpec: boolean }>()
-    const roomPlanByName = new Map<string, { plan: BlueprintRoomSurfacePlan; hasBlueprintSpec: boolean }>()
+    const roomPlanById = new Map<
+      string,
+      { plan: BlueprintRoomSurfacePlan; hasBlueprintSpec: boolean; fixtures: RoomPlumbingFixtureEvidence }
+    >()
+    const roomPlanByName = new Map<
+      string,
+      { plan: BlueprintRoomSurfacePlan; hasBlueprintSpec: boolean; fixtures: RoomPlumbingFixtureEvidence }
+    >()
     for (const room of levelRooms) {
       const resolved = resolveBlueprintRoomPlan(nodes, room, levelEnvelopePlan)
       roomPlanById.set(room.id, resolved)
@@ -216,8 +302,9 @@ export function planSurfacesAutoPopulate(
       if (resolved.hasBlueprintSpec) blueprintReferencedRooms += 1
     }
 
-    // 1. Whole-building `surfaces:assembly` orchestrator node (placed once on primary target level when no surviving assembly exists)
-    if (lvlId === targetLevels[0] && !hasSurvivingAssembly) {
+    // 1. Building-scoped `surfaces:assembly` orchestrator node (placed once per building when no surviving assembly exists for that building)
+    if (!coveredBuildingKeys.has(levelBuildingKey)) {
+      coveredBuildingKeys.add(levelBuildingKey)
       const asmId = nextId('srfasm')
       const asmBpSource = levelEnvelopePlan.sourceRef ?? envelopePlan.sourceRef
       create.push({
@@ -259,7 +346,7 @@ export function planSurfacesAutoPopulate(
             roofing: true,
             countertops: true,
           },
-          customRecipes: {},
+          customRecipes: preservedCustomRecipes,
         },
       })
       assemblies += 1
@@ -285,54 +372,62 @@ export function planSurfacesAutoPopulate(
             : wallPlan.stoneVeneerKind ?? (w.id === accentWallId ? levelStoneVeneerKind : undefined)
         const isAccent = Boolean(wallStoneVeneer)
         const wallSiding: SidingKind = wallPlan.exteriorSiding ?? levelExteriorSiding
+        const isConcreteWall = !isAccent && wallSiding === 'architectural-concrete'
+        const isStuccoWall = !isAccent && wallSiding === 'stucco-3coat'
+        const isBrickWall = !isAccent && wallSiding === 'brick-veneer'
+        const extJobDomain = isAccent ? 'stone-veneer' : 'siding'
         const extColor =
           wallPlan.exteriorColorHex ??
           levelEnvelopePlan.exteriorColorHex ??
           wallPlan.materialExteriorColorHex ??
           (isAccent ? '#8c8378' : undefined)
         const bpSource = wallPlan.sourceRef ?? levelEnvelopePlan.sourceRef
-        create.push({
-          parentId: lvlId,
-          node: {
-            object: 'node',
-            id: nextId('srfwl'),
-            type: 'surfaces:wall-finish',
-            name: isAccent ? `Exterior Stone Veneer Accent (${w.id})` : `Exterior Wall Envelope (${w.id})`,
+        if (clearExisting || !survivingWallFinishKeys.has(`${w.id}::exterior::${extJobDomain}`)) {
+          create.push({
             parentId: lvlId,
-            visible: true,
-            metadata: {
-              ...(hasBlueprintContext || wallPlan.exteriorSiding || wallPlan.exteriorColorHex
-                ? { blueprintReferenced: true }
-                : {}),
-              ...(bpSource ? { blueprintSource: bpSource } : {}),
+            node: {
+              object: 'node',
+              id: nextId('srfwl'),
+              type: 'surfaces:wall-finish',
+              name: isAccent ? `Exterior Stone Veneer Accent (${w.id})` : `Exterior Wall Envelope (${w.id})`,
+              parentId: lvlId,
+              visible: true,
+              metadata: {
+                ...(hasBlueprintContext || wallPlan.exteriorSiding || wallPlan.exteriorColorHex
+                  ? { blueprintReferenced: true }
+                  : {}),
+                ...(bpSource ? { blueprintSource: bpSource } : {}),
+              },
+              hostWallId: w.id,
+              start: [w.start[0], w.start[1]],
+              end: [w.end[0], w.end[1]],
+              heightM: w.heightM,
+              wallThicknessM: w.thicknessM,
+              openings: w.openings.map((o) => ({ startU: o.startU, endU: o.endU, sillYM: o.sillYM, headYM: o.headYM })),
+              side: 'exterior',
+              exteriorNormalSign: w.exteriorNormalSign,
+              jobDomain: extJobDomain,
+              sheathingKind: exteriorSheathing,
+              wrbKind: isAccent
+                ? 'grade-d-2layer'
+                : isConcreteWall
+                  ? 'none'
+                  : exteriorSheathing.startsWith('zip-system')
+                    ? 'zip-integrated-tape'
+                    : 'tyvek-housewrap',
+              sidingKind: wallSiding,
+              stoneVeneerKind: isAccent ? wallStoneVeneer : undefined,
+              insulationKind: includeInsulation ? levelWallInsul : undefined,
+              includeSheathing: !isConcreteWall,
+              includeWeepScreed: isAccent || isStuccoWall,
+              gradeClearanceIn: isConcreteWall ? 0 : isAccent || isStuccoWall || isBrickWall ? 4 : 6,
+              ...(extColor ? { colorHex: extColor } : {}),
+              roomName: w.leftRoomName ?? w.rightRoomName ?? 'Exterior',
+              roomKind: 'exterior',
             },
-            hostWallId: w.id,
-            start: [w.start[0], w.start[1]],
-            end: [w.end[0], w.end[1]],
-            heightM: w.heightM,
-            wallThicknessM: w.thicknessM,
-            openings: w.openings.map((o) => ({ startU: o.startU, endU: o.endU, sillYM: o.sillYM, headYM: o.headYM })),
-            side: 'exterior',
-            exteriorNormalSign: w.exteriorNormalSign,
-            jobDomain: isAccent ? 'stone-veneer' : 'siding',
-            sheathingKind: exteriorSheathing,
-            wrbKind: isAccent
-              ? 'grade-d-2layer'
-              : exteriorSheathing.startsWith('zip-system')
-                ? 'zip-integrated-tape'
-                : 'tyvek-housewrap',
-            sidingKind: wallSiding,
-            stoneVeneerKind: isAccent ? wallStoneVeneer : undefined,
-            insulationKind: includeInsulation ? levelWallInsul : undefined,
-            includeSheathing: true,
-            includeWeepScreed: isAccent,
-            gradeClearanceIn: isAccent ? 4 : 6,
-            ...(extColor ? { colorHex: extColor } : {}),
-            roomName: w.leftRoomName ?? w.rightRoomName ?? 'Exterior',
-            roomKind: 'exterior',
-          },
-        })
-        wallFinishes += 1
+          })
+          wallFinishes += 1
+        }
       }
 
       // Interior wall finish (drywall + GA-214 finish + blueprint paint/accent finishes)
@@ -371,7 +466,7 @@ export function planSurfacesAutoPopulate(
               sourceRef: pPlan?.sourceRef ?? sPlan?.sourceRef,
             }
           : undefined
-      const boardKind = defaultDrywallBoardForRoom(interiorRoomKind, false, anatomy.crossTrade.studSpacingIn)
+      const boardKind = defaultDrywallBoardForRoom(interiorRoomKind, false, levelCrossTrade.studSpacingIn)
       const defaultPaintFinish = defaultPaintFinishForRoom(interiorRoomKind, false)
       // Preserve moisture-resistant paint sheen in wet rooms (avoid flat/matte SSPC violations)
       const paintFinish =
@@ -388,55 +483,59 @@ export function planSurfacesAutoPopulate(
         (interiorRoomKind === 'bathroom' ? '#f8fafc' : '#f1efe8')
       const intBpSource = wallPlan.sourceRef ?? adjPlan?.sourceRef ?? levelEnvelopePlan.sourceRef
 
-      create.push({
-        parentId: lvlId,
-        node: {
-          object: 'node',
-          id: nextId('srfwl'),
-          type: 'surfaces:wall-finish',
-          name: `Interior Drywall & Paint — ${roomLabel}`,
+      const intSide = w.isExterior ? 'interior' : 'both'
+      if (clearExisting || !survivingWallFinishKeys.has(`${w.id}::${intSide}::drywall`)) {
+        create.push({
           parentId: lvlId,
-          visible: true,
-          metadata: {
-            ...(hasBlueprintContext || leftEntry?.hasBlueprintSpec || rightEntry?.hasBlueprintSpec
-              ? { blueprintReferenced: true }
-              : {}),
-            ...(intBpSource ? { blueprintSource: intBpSource } : {}),
-            ...(adjPlan?.wallPaintLabel ? { blueprintFinishLabel: adjPlan.wallPaintLabel } : {}),
+          node: {
+            object: 'node',
+            id: nextId('srfwl'),
+            type: 'surfaces:wall-finish',
+            name: `Interior Drywall & Paint — ${roomLabel}`,
+            parentId: lvlId,
+            visible: true,
+            metadata: {
+              ...(hasBlueprintContext || leftEntry?.hasBlueprintSpec || rightEntry?.hasBlueprintSpec
+                ? { blueprintReferenced: true }
+                : {}),
+              ...(intBpSource ? { blueprintSource: intBpSource } : {}),
+              ...(adjPlan?.wallPaintLabel ? { blueprintFinishLabel: adjPlan.wallPaintLabel } : {}),
+            },
+            hostWallId: w.id,
+            start: [w.start[0], w.start[1]],
+            end: [w.end[0], w.end[1]],
+            heightM: w.heightM,
+            wallThicknessM: w.thicknessM,
+            openings: w.openings.map((o) => ({ startU: o.startU, endU: o.endU, sillYM: o.sillYM, headYM: o.headYM })),
+            side: intSide,
+            exteriorNormalSign: w.exteriorNormalSign,
+            jobDomain: 'drywall',
+            drywallBoard: boardKind,
+            drywallSheetSize: '4x8',
+            drywallFinishLevel: wallFinishLevel,
+            drywallTexture: 'smooth',
+            drywallLayers: boardKind === 'fire-rated-type-x-5/8' ? 2 : 1,
+            studSpacing: levelStudSpacing,
+            includePaint: true,
+            paintType: 'interior-latex',
+            paintFinish,
+            paintTier: levelPaintTier,
+            paintCoats: 2,
+            includePrimer: true,
+            colorHex: intColor,
+            roomName: roomLabel,
+            roomKind: interiorRoomKind,
           },
-          hostWallId: w.id,
-          start: [w.start[0], w.start[1]],
-          end: [w.end[0], w.end[1]],
-          heightM: w.heightM,
-          wallThicknessM: w.thicknessM,
-          openings: w.openings.map((o) => ({ startU: o.startU, endU: o.endU, sillYM: o.sillYM, headYM: o.headYM })),
-          side: w.isExterior ? 'interior' : 'both',
-          exteriorNormalSign: w.exteriorNormalSign,
-          jobDomain: 'drywall',
-          drywallBoard: boardKind,
-          drywallSheetSize: '4x8',
-          drywallFinishLevel: wallFinishLevel,
-          drywallTexture: 'smooth',
-          drywallLayers: boardKind === 'fire-rated-type-x-5/8' ? 2 : 1,
-          studSpacing,
-          includePaint: true,
-          paintType: 'interior-latex',
-          paintFinish,
-          paintTier: levelPaintTier,
-          paintCoats: 2,
-          includePrimer: true,
-          colorHex: intColor,
-          roomName: roomLabel,
-          roomKind: interiorRoomKind,
-        },
-      })
-      wallFinishes += 1
+        })
+        wallFinishes += 1
+      }
 
       // Emit blueprint-specified feature wall finish (tiling / plaster / wall-paneling) from wall or room plans.
       // Evaluate both adjacent rooms on shared partitions so a previously tiled left room never suppresses the right room.
       const wallExplicitDomain = wallPlan.interiorJobDomain
       const featureCandidates: Array<{
         key: string
+        roomId?: string | null
         side: 'left' | 'right' | 'wall'
         name: string
         kind: typeof interiorRoomKind
@@ -454,6 +553,7 @@ export function planSurfacesAutoPopulate(
       if (wallExplicitDomain === 'tiling' || wallExplicitDomain === 'plaster' || wallExplicitDomain === 'wall-paneling') {
         featureCandidates.push({
           key: `wall:${w.id}`,
+          roomId: w.leftRoomId ?? w.rightRoomId,
           side: w.leftRoomName && !w.rightRoomName ? 'left' : 'wall',
           name: roomLabel,
           kind: interiorRoomKind,
@@ -475,6 +575,7 @@ export function planSurfacesAutoPopulate(
           if (sideCandidate.name && (dom === 'tiling' || dom === 'plaster' || dom === 'wall-paneling')) {
             featureCandidates.push({
               key: sideCandidate.id ? `room-id:${sideCandidate.id}` : `room:${sideCandidate.name.toLowerCase()}`,
+              roomId: sideCandidate.id,
               side: sideCandidate.side,
               name: sideCandidate.name,
               kind: sideCandidate.kind,
@@ -495,6 +596,7 @@ export function planSurfacesAutoPopulate(
       for (const fc of featureCandidates) {
         if (featureWallRooms.has(fc.key)) continue
         featureWallRooms.add(fc.key)
+        if (!clearExisting && survivingWallFinishKeys.has(`${w.id}::interior::${fc.domain}`)) continue
         // On shared interior partitions (exteriorNormalSign === 0), orient `-extSign` into the owning room (`left` = +1 -> extSign = -1; `right` = -1 -> extSign = 1)
         const featureExtNormalSign: -1 | 0 | 1 =
           w.exteriorNormalSign !== 0
@@ -502,7 +604,20 @@ export function planSurfacesAutoPopulate(
             : fc.side === 'left'
               ? -1
               : 1
-        const fcColor = fc.wallColorHex ?? intColor
+        const fcRoom =
+          (fc.roomId ? levelRooms.find((r) => r.id === fc.roomId) : undefined) ??
+          levelRooms.find((r) => r.name.trim().toLowerCase() === fc.name.trim().toLowerCase())
+        const fcEntry =
+          (fc.roomId ? roomPlanById.get(fc.roomId) : undefined) ??
+          roomPlanByName.get(fc.name.trim().toLowerCase())
+        const fcFixtures = fcEntry?.fixtures ?? (fcRoom ? detectRoomPlumbingFixtures(nodes, fcRoom) : undefined)
+        const fcPlanHasWet =
+          fcEntry?.plan.hasShower === true ||
+          fcEntry?.plan.hasTub === true ||
+          fcEntry?.plan.wetSurroundAreaKind === 'shower-surround' ||
+          fcEntry?.plan.wetSurroundAreaKind === 'tub-surround'
+        const isDryPowderRoom =
+          isPowderOrHalfBathName(fc.name) && !fcPlanHasWet && !fcFixtures?.hasShower && !fcFixtures?.hasTub
         if (fc.domain === 'tiling') {
           const tileMat = fc.tileMaterial ?? 'porcelain'
           const tileSize = fc.tileSize ?? '12x24'
@@ -543,9 +658,9 @@ export function planSurfacesAutoPopulate(
           wallFinishes += 1
         } else if (fc.domain === 'plaster') {
           const requestedPlaster = fc.plasterKind ?? 'venetian-lime-plaster'
-          // Protect high-moisture rooms with waterproof plaster automatically
+          // Protect high-moisture rooms with waterproof plaster automatically (excluding dry half-baths / powder rooms)
           const safePlaster =
-            HIGH_MOISTURE_ROOMS.has(fc.kind) && requestedPlaster !== 'microcement-seamless'
+            HIGH_MOISTURE_ROOMS.has(fc.kind) && !isDryPowderRoom && requestedPlaster !== 'microcement-seamless'
               ? 'tadelakt-waterproof'
               : requestedPlaster
           create.push({
@@ -572,7 +687,7 @@ export function planSurfacesAutoPopulate(
               exteriorNormalSign: featureExtNormalSign,
               jobDomain: 'plaster',
               plasterKind: safePlaster,
-              colorHex: fcColor,
+              ...(fc.wallColorHex ? { colorHex: fc.wallColorHex } : {}),
               roomName: fc.name,
               roomKind: fc.kind,
             },
@@ -580,9 +695,10 @@ export function planSurfacesAutoPopulate(
           wallFinishes += 1
         } else if (fc.domain === 'wall-paneling') {
           const requestedPanel = fc.panelingKind ?? 'shiplap-pine'
-          // Avoid AWI MDF / moisture-sensitive paneling errors in wet rooms
+          // Avoid AWI MDF / moisture-sensitive paneling errors in wet rooms (excluding dry half-baths / powder rooms)
           const safePanel =
             HIGH_MOISTURE_ROOMS.has(fc.kind) &&
+            !isDryPowderRoom &&
             (requestedPanel === 'shiplap-mdf' || requestedPanel === 'wallpaper-grasscloth' || requestedPanel === 'acoustic-wood-slat')
               ? 'frp-wet-wall'
               : requestedPanel
@@ -610,7 +726,7 @@ export function planSurfacesAutoPopulate(
               exteriorNormalSign: featureExtNormalSign,
               jobDomain: 'wall-paneling',
               panelingKind: safePanel,
-              colorHex: fcColor,
+              ...(fc.wallColorHex ? { colorHex: fc.wallColorHex } : {}),
               roomName: fc.name,
               roomKind: fc.kind,
             },
@@ -625,7 +741,7 @@ export function planSurfacesAutoPopulate(
       const roomEntry = roomPlanById.get(room.id)
       const roomPlan = roomEntry?.plan ?? {}
       const roomHasBp = Boolean(roomEntry?.hasBlueprintSpec)
-      const ceilBoard = defaultDrywallBoardForRoom(room.roomKind, true, anatomy.crossTrade.studSpacingIn)
+      const ceilBoard = defaultDrywallBoardForRoom(room.roomKind, true, levelCrossTrade.studSpacingIn)
 
       const defaultFloorSpec = defaultFlooringForRoom(room.roomKind)
       const resolvedFloorDomain: 'flooring' | 'tiling' =
@@ -656,100 +772,106 @@ export function planSurfacesAutoPopulate(
       const floorBpSource = roomPlan.sourceRef ?? levelEnvelopePlan.sourceRef
       const resolvedFloorColorHex = roomPlan.floorColorHex ?? (!isWetTile ? levelEnvelopePlan.defaultFloorColorHex : undefined)
 
-      create.push({
-        parentId: lvlId,
-        node: {
-          object: 'node',
-          id: nextId('srffl'),
-          type: 'surfaces:floor-finish',
-          name: `${room.name} ${isWetTile ? 'Tile' : 'Floor'} & Ceiling`,
-          parentId: lvlId,
-          visible: true,
-          metadata: {
-            ...(roomHasBp || levelEnvelopePlan.defaultFlooringKind ? { blueprintReferenced: true } : {}),
-            ...(floorBpSource ? { blueprintSource: floorBpSource } : {}),
-            ...(roomPlan.floorLabel ? { blueprintFinishLabel: roomPlan.floorLabel } : {}),
-            ...(resolvedFloorColorHex ? { floorColorHex: resolvedFloorColorHex } : {}),
-          },
-          roomId: room.id,
-          roomName: room.name,
-          roomKind: room.roomKind,
-          polygon: room.polygon.map((p) => [p[0], p[1]]),
-          elevationY: 0.015,
-          ceilingHeightM: round2(room.ceilingHeightFt * FEET_TO_METERS),
-          jobDomain: isWetTile ? 'tiling' : 'flooring',
-          flooringKind: resolvedFlooringKind,
-          installMethod: resolvedInstallMethod,
-          flooringPattern: roomPlan.floorPattern ?? 'straight',
-          tileMaterial: resolvedTileMat,
-          tileSize: resolvedTileSize,
-          tileAreaKind: 'floor',
-          tilePattern: roomPlan.floorTilePattern ?? 'brick-offset',
-          groutKind: resolvedGrout,
-          substrateWood: room.roomKind !== 'garage',
-          substrateConcrete: room.roomKind === 'garage',
-          includeVaporBarrier: true,
-          includeBackerBoard: true,
-          includeWaterproofing: room.roomKind === 'bathroom',
-          // IRC R302.6: Fire-rated garage ceilings MUST stay continuous 5/8" Type X flat drywall
-          includeCeilingDrywall: isFireRatedRoom ? true : (roomPlan.includeCeilingDrywall ?? true),
-          ceilingSystem: isFireRatedRoom ? 'drywall-flat' : (roomPlan.ceilingSystem ?? 'drywall-flat'),
-          ceilingDrywallBoard: ceilBoard,
-          ceilingPaintFinish: 'flat',
-          needsLeveling: false,
-        },
-      })
-      floorFinishes += 1
-
-      // Wet shower / tub surround tile in full bathrooms (never emitted for Powder Rooms / half-baths)
-      if (room.roomKind === 'bathroom' && roomPlan.wetSurroundAreaKind !== 'none') {
-        const surroundKind = roomPlan.wetSurroundAreaKind ?? 'shower-surround'
-        const isPrimary = /master|primary|ensuite/i.test(room.name)
-        const isTub = surroundKind === 'tub-surround'
-        const showerW = 1.52
-        const showerD = isPrimary ? 1.07 : isTub ? 0.81 : 0.91
-        const [cx, cz] = room.centroid
-        const wetTileMat = roomPlan.wetSurroundTileMaterial ?? 'ceramic'
-        const wetTileSize = roomPlan.wetSurroundTileSize ?? (roomPlan.wetSurroundTileMaterial ? '12x24' : 'subway-3x6')
+      const roomFloorJobDomain = isWetTile ? 'tiling' : 'flooring'
+      if (!hasExistingFloorFinish(room.id, lvlId, room.name, roomFloorJobDomain, 'floor')) {
         create.push({
           parentId: lvlId,
           node: {
             object: 'node',
             id: nextId('srffl'),
             type: 'surfaces:floor-finish',
-            name: `${room.name} ${isTub ? 'Tub' : 'Shower'} Surround Tile`,
+            name: `${room.name} ${isWetTile ? 'Tile' : 'Floor'} & Ceiling`,
             parentId: lvlId,
             visible: true,
             metadata: {
-              ...(roomHasBp ? { blueprintReferenced: true } : {}),
+              ...(roomHasBp || levelEnvelopePlan.defaultFlooringKind ? { blueprintReferenced: true } : {}),
               ...(floorBpSource ? { blueprintSource: floorBpSource } : {}),
-              ...(roomPlan.wallPaintLabel ? { blueprintFinishLabel: roomPlan.wallPaintLabel } : {}),
+              ...(roomPlan.floorLabel ? { blueprintFinishLabel: roomPlan.floorLabel } : {}),
+              ...(resolvedFloorColorHex ? { floorColorHex: resolvedFloorColorHex } : {}),
             },
             roomId: room.id,
-            roomName: `${room.name} ${isTub ? 'Tub' : 'Shower'}`,
-            roomKind: 'bathroom',
-            polygon: [
-              [round2(cx - showerW / 2), round2(cz - showerD / 2)],
-              [round2(cx + showerW / 2), round2(cz - showerD / 2)],
-              [round2(cx + showerW / 2), round2(cz + showerD / 2)],
-              [round2(cx - showerW / 2), round2(cz + showerD / 2)],
-            ],
-            elevationY: 0.02,
-            ceilingHeightM: isTub ? 1.83 : 2.13,
-            jobDomain: 'tiling',
-            tileMaterial: wetTileMat,
-            tileSize: wetTileSize,
-            tileAreaKind: surroundKind,
-            tilePattern: 'brick-offset',
-            groutKind: defaultGroutForTileMaterial(wetTileMat, true),
-            substrateWood: true,
+            roomName: room.name,
+            roomKind: room.roomKind,
+            polygon: room.polygon.map((p) => [p[0], p[1]]),
+            elevationY: 0.015,
+            ceilingHeightM: round2(room.ceilingHeightFt * FEET_TO_METERS),
+            jobDomain: roomFloorJobDomain,
+            flooringKind: resolvedFlooringKind,
+            installMethod: resolvedInstallMethod,
+            flooringPattern: roomPlan.floorPattern ?? 'straight',
+            tileMaterial: resolvedTileMat,
+            tileSize: resolvedTileSize,
+            tileAreaKind: 'floor',
+            tilePattern: roomPlan.floorTilePattern ?? 'brick-offset',
+            groutKind: resolvedGrout,
+            substrateWood: room.roomKind !== 'garage',
+            substrateConcrete: room.roomKind === 'garage',
+            includeVaporBarrier: true,
             includeBackerBoard: true,
-            includeWaterproofing: true,
-            includeCeilingDrywall: false,
-            explicitAreaSqft: roomPlan.wetSurroundAreaSqft ?? (isPrimary ? 60 : 45),
+            includeWaterproofing: room.roomKind === 'bathroom',
+            // IRC R302.6: Fire-rated garage ceilings MUST stay continuous 5/8" Type X flat drywall
+            includeCeilingDrywall: isFireRatedRoom ? true : (roomPlan.includeCeilingDrywall ?? true),
+            ceilingSystem: isFireRatedRoom ? 'drywall-flat' : (roomPlan.ceilingSystem ?? 'drywall-flat'),
+            ceilingDrywallBoard: ceilBoard,
+            ceilingPaintFinish: 'flat',
+            needsLeveling: false,
           },
         })
         floorFinishes += 1
+      }
+
+      // Wet shower / tub surround tile in full bathrooms (never emitted for Powder Rooms / half-baths)
+      if (room.roomKind === 'bathroom' && roomPlan.wetSurroundAreaKind !== 'none') {
+        const surroundKind = roomPlan.wetSurroundAreaKind ?? 'shower-surround'
+        const isPrimary = /master|primary|ensuite/i.test(room.name)
+        const isTub = surroundKind === 'tub-surround'
+        const surroundRoomName = `${room.name} ${isTub ? 'Tub' : 'Shower'}`
+        if (!hasExistingFloorFinish(room.id, lvlId, surroundRoomName, 'tiling', surroundKind)) {
+          const showerW = 1.52
+          const showerD = isPrimary ? 1.07 : isTub ? 0.81 : 0.91
+          const [cx, cz] = room.centroid
+          const wetTileMat = roomPlan.wetSurroundTileMaterial ?? 'ceramic'
+          const wetTileSize = roomPlan.wetSurroundTileSize ?? (roomPlan.wetSurroundTileMaterial ? '12x24' : 'subway-3x6')
+          create.push({
+            parentId: lvlId,
+            node: {
+              object: 'node',
+              id: nextId('srffl'),
+              type: 'surfaces:floor-finish',
+              name: `${room.name} ${isTub ? 'Tub' : 'Shower'} Surround Tile`,
+              parentId: lvlId,
+              visible: true,
+              metadata: {
+                ...(roomHasBp ? { blueprintReferenced: true } : {}),
+                ...(floorBpSource ? { blueprintSource: floorBpSource } : {}),
+                ...(roomPlan.wallPaintLabel ? { blueprintFinishLabel: roomPlan.wallPaintLabel } : {}),
+              },
+              roomId: room.id,
+              roomName: surroundRoomName,
+              roomKind: 'bathroom',
+              polygon: [
+                [round2(cx - showerW / 2), round2(cz - showerD / 2)],
+                [round2(cx + showerW / 2), round2(cz - showerD / 2)],
+                [round2(cx + showerW / 2), round2(cz + showerD / 2)],
+                [round2(cx - showerW / 2), round2(cz + showerD / 2)],
+              ],
+              elevationY: 0.02,
+              ceilingHeightM: isTub ? 1.83 : 2.13,
+              jobDomain: 'tiling',
+              tileMaterial: wetTileMat,
+              tileSize: wetTileSize,
+              tileAreaKind: surroundKind,
+              tilePattern: 'brick-offset',
+              groutKind: defaultGroutForTileMaterial(wetTileMat, true),
+              substrateWood: true,
+              includeBackerBoard: true,
+              includeWaterproofing: true,
+              includeCeilingDrywall: false,
+              explicitAreaSqft: roomPlan.wetSurroundAreaSqft ?? (isPrimary ? 60 : 45),
+            },
+          })
+          floorFinishes += 1
+        }
       }
 
       // Blueprint-driven Countertops, Waterfall Islands, Vanities & Fireplace Hearths
@@ -760,6 +882,9 @@ export function planSurfacesAutoPopulate(
           bpCounters.forEach((spec, idx) => {
             const isKitchen = room.roomKind === 'kitchen'
             const app = spec.application ?? (isKitchen ? 'kitchen-counter' : 'vanity')
+            if (!clearExisting && survivingCounterKeys.has(`${lvlId}::${room.name.trim().toLowerCase()}::${app}`)) {
+              return
+            }
             const slabKind: StoneSlabKind =
               spec.slabKind ?? (isKitchen ? levelCounterMaterial : 'marble-carrara-polished')
             const defaultLen =
@@ -777,9 +902,9 @@ export function planSurfacesAutoPopulate(
             const depthM = Math.max(0.3, Math.min(3, spec.depthM ?? defaultDepth))
             const elevY = app === 'hearth' ? 0.12 : 0.914
             const defaultPos: [number, number, number] = [
-              round2(cx + (idx === 0 ? 0 : 0.85)),
+              round2(cx),
               elevY,
-              round2(cz),
+              round2(cz + idx * 1.45),
             ]
             const pos: [number, number, number] = spec.position
               ? [round2(spec.position[0]), round2(spec.position[1]), round2(spec.position[2])]
@@ -821,51 +946,55 @@ export function planSurfacesAutoPopulate(
             counterSlabs += 1
           })
         } else if (room.roomKind === 'kitchen' || room.roomKind === 'bathroom') {
-          const [cx, cz] = room.centroid
           const isKitchen = room.roomKind === 'kitchen'
-          const slabKind: StoneSlabKind = isKitchen ? levelCounterMaterial : 'marble-carrara-polished'
-          const lenM = isKitchen
-            ? Math.min(3.6, Math.max(2.1, Math.sqrt(room.floorAreaSqft) * 0.28))
-            : /master|primary/i.test(room.name)
-              ? 1.52
-              : 0.92
-          const depthM = isKitchen ? 0.65 : 0.56
-          create.push({
-            parentId: lvlId,
-            node: {
-              object: 'node',
-              id: nextId('srfsl'),
-              type: 'surfaces:counter-slab',
-              name: isKitchen ? `${room.name} ${kitchenSlabDisplayLabel(slabKind)} Countertop` : `${room.name} Marble Vanity Top`,
+          const defaultApp = isKitchen ? 'kitchen-counter' : 'vanity'
+          if (clearExisting || !survivingCounterKeys.has(`${lvlId}::${room.name.trim().toLowerCase()}::${defaultApp}`)) {
+            const [cx, cz] = room.centroid
+            const slabKind: StoneSlabKind = isKitchen ? levelCounterMaterial : 'marble-carrara-polished'
+            const lenM = isKitchen
+              ? Math.min(3.6, Math.max(2.1, Math.sqrt(room.floorAreaSqft) * 0.28))
+              : /master|primary/i.test(room.name)
+                ? 1.52
+                : 0.92
+            const depthM = isKitchen ? 0.65 : 0.56
+            create.push({
               parentId: lvlId,
-              visible: true,
-              metadata: {
-                ...(roomHasBp ? { blueprintReferenced: true } : {}),
-                ...(floorBpSource ? { blueprintSource: floorBpSource } : {}),
+              node: {
+                object: 'node',
+                id: nextId('srfsl'),
+                type: 'surfaces:counter-slab',
+                name: isKitchen ? `${room.name} ${kitchenSlabDisplayLabel(slabKind)} Countertop` : `${room.name} Marble Vanity Top`,
+                parentId: lvlId,
+                visible: true,
+                metadata: {
+                  ...(roomHasBp ? { blueprintReferenced: true } : {}),
+                  ...(floorBpSource ? { blueprintSource: floorBpSource } : {}),
+                },
+                position: [round2(cx), 0.914, round2(cz)],
+                rotation: 0,
+                roomName: room.name,
+                application: defaultApp,
+                slabKind,
+                thicknessCm: 3,
+                lengthM: round2(lenM),
+                depthM: round2(depthM),
+                edgeProfile: 'eased',
+                cutoutCount: isKitchen ? 2 : 1,
+                overhangIn: isKitchen ? 1.5 : 1.0,
+                hasSupportBrackets: true,
+                sealed: true,
+                includeBacksplash: isKitchen,
               },
-              position: [round2(cx), 0.914, round2(cz)],
-              rotation: 0,
-              roomName: room.name,
-              application: isKitchen ? 'kitchen-counter' : 'vanity',
-              slabKind,
-              thicknessCm: 3,
-              lengthM: round2(lenM),
-              depthM: round2(depthM),
-              edgeProfile: 'eased',
-              cutoutCount: isKitchen ? 2 : 1,
-              overhangIn: isKitchen ? 1.5 : 1.0,
-              hasSupportBrackets: true,
-              sealed: true,
-              includeBacksplash: isKitchen,
-            },
-          })
-          counterSlabs += 1
+            })
+            counterSlabs += 1
+          }
         }
       }
     }
 
     // 4. Roof Finishes (reads exact 7-type roof shell planes + blueprint segment specs)
     for (const rp of levelRoofs) {
+      if (!clearExisting && survivingRoofHostIds.has(rp.id)) continue
       const roofPlan = resolveBlueprintRoofPlan(nodes, rp)
       const isLowSlope = rp.roofType === 'flat' || rp.riseOver12 < 2
       let effectiveRoofKind: RoofingKind =
@@ -923,41 +1052,44 @@ export function planSurfacesAutoPopulate(
       const ozResolved = resolveBlueprintRoomPlan(nodes, oz, levelEnvelopePlan)
       const isPool = /\b(pool|piscine|swimming|spa|hot\s*tub|plunge)\b/i.test(oz.name)
       if (isPool) {
-        create.push({
-          parentId: lvlId,
-          node: {
-            object: 'node',
-            id: nextId('srffl'),
-            type: 'surfaces:floor-finish',
-            name: `${oz.name} Surfaces (Plaster, Glass Waterline Tile & Travertine Coping)`,
+        if (!hasExistingFloorFinish(oz.id, lvlId, oz.name, 'tiling', 'pool-waterline')) {
+          create.push({
             parentId: lvlId,
-            visible: true,
-            metadata: {
-              ...(ozResolved.hasBlueprintSpec ? { blueprintReferenced: true } : {}),
-              ...(ozResolved.plan.sourceRef ? { blueprintSource: ozResolved.plan.sourceRef } : {}),
+            node: {
+              object: 'node',
+              id: nextId('srffl'),
+              type: 'surfaces:floor-finish',
+              name: `${oz.name} Surfaces (Plaster, Glass Waterline Tile & Travertine Coping)`,
+              parentId: lvlId,
+              visible: true,
+              metadata: {
+                ...(ozResolved.hasBlueprintSpec ? { blueprintReferenced: true } : {}),
+                ...(ozResolved.plan.sourceRef ? { blueprintSource: ozResolved.plan.sourceRef } : {}),
+              },
+              roomId: oz.id,
+              roomName: oz.name,
+              roomKind: 'exterior',
+              polygon: oz.polygon.map((p) => [p[0], p[1]]),
+              elevationY: 0.015,
+              ceilingHeightM: 2.74,
+              jobDomain: 'tiling',
+              tileMaterial: 'glass-mosaic',
+              tileSize: 'mosaic-2x2',
+              tileAreaKind: 'pool-waterline',
+              tilePattern: 'straight-stack',
+              groutKind: 'epoxy',
+              substrateWood: false,
+              includeBackerBoard: false,
+              includeWaterproofing: true,
+              includeCeilingDrywall: false,
+              includeTrimPackage: false,
             },
-            roomId: oz.id,
-            roomName: oz.name,
-            roomKind: 'exterior',
-            polygon: oz.polygon.map((p) => [p[0], p[1]]),
-            elevationY: 0.015,
-            ceilingHeightM: 2.74,
-            jobDomain: 'tiling',
-            tileMaterial: 'glass-mosaic',
-            tileSize: 'mosaic-2x2',
-            tileAreaKind: 'pool-waterline',
-            tilePattern: 'straight-stack',
-            groutKind: 'epoxy',
-            substrateWood: false,
-            includeBackerBoard: false,
-            includeWaterproofing: true,
-            includeCeilingDrywall: false,
-            includeTrimPackage: false,
-          },
-        })
-        floorFinishes += 1
+          })
+          floorFinishes += 1
+        }
         continue
       }
+      if (hasExistingFloorFinish(oz.id, lvlId, oz.name, 'decking', 'floor')) continue
       const isDeck = /deck|porch|balcony|veranda/i.test(oz.name)
       const resolvedDeckingKind =
         ozResolved.plan.deckingKind ?? (isDeck ? 'composite-trex' : 'porcelain-exterior-paver')
