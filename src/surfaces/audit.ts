@@ -8,6 +8,7 @@
  */
 
 import { type DeclarativeRule, validateRuleTable } from '@kruschdev/pascal-mep-kernel/rules'
+import { isPowderOrHalfBathName } from './blueprint-resolver'
 import { extractBuildingSurfaceAnatomy } from './geometry'
 import {
   CLIMATE_ZONE_SPECS,
@@ -463,6 +464,19 @@ export function auditSceneSurfaces(
           'TCNA / NSI',
           `Sanded grout can scratch polished ${tileMat}`,
           'Use unsanded or fine-aggregate non-scratch epoxy grout for polished marble, granite, or glass tile.',
+          [n.id],
+        )
+      }
+      if (
+        (areaKind === 'shower-surround' || areaKind === 'tub-surround') &&
+        isPowderOrHalfBathName(String(n.roomName ?? n.name ?? ''))
+      ) {
+        push(
+          'SRF-BP-POWDER-SURROUND',
+          'warning',
+          'Blueprint Finish Schedule / IRC R307',
+          `Wet ${areaKind} placed inside half-bath / powder room "${n.roomName ?? n.name ?? n.id}"`,
+          'Powder rooms typically contain only a water closet and lavatory; remove the phantom shower/tub surround or mark the zone explicitly if a shower is planned.',
           [n.id],
         )
       }
