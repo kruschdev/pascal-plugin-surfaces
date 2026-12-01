@@ -753,6 +753,22 @@ const BUILTIN_RECIPE_LIST: readonly SurfaceJobRecipe[] = [
       { id: 'caulk', skuId: 'sd-ext-caulk', role: 'sealer', driver: 'opening-count', factor: 1.5 },
     ],
   },
+  {
+    id: 'siding:architectural-concrete',
+    domain: 'siding',
+    substrate: 'wall-exterior',
+    label: 'Smooth Board-Formed Architectural Poured Concrete Finish',
+    description: 'Cast-in-place architectural concrete retaining & stem wall finish with formwork reveal joints and polyurethane joint sealant (no wood siding trim or nails).',
+    defaultWastePct: 8,
+    codeRef: 'ACI 303R / IRC R404',
+    layers: [
+      { name: 'Architectural Poured Concrete Finish', thicknessMm: 25, colorHex: '#a8a6a1', roughness: 0.84, metalness: 0.02, skuId: 'sd-arch-concrete' },
+    ],
+    rules: [
+      { id: 'siding', skuId: 'sd-arch-concrete', role: 'primary', driver: 'net-area-sqft', applyWaste: true, formulaNote: 'net architectural concrete finish sqft × (1+waste)' },
+      { id: 'caulk', skuId: 'sd-ext-caulk', role: 'sealer', driver: 'perimeter-lf', coverageOverride: 30, formulaNote: 'Control-joint & penetration polyurethane sealant' },
+    ],
+  },
 
   // ─── 6. Stone Veneer & Masonry Recipes (StoneSet) ──────────
   {

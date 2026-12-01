@@ -194,15 +194,25 @@ export const surfacesAgentOperations = {
       includeSheathing:
         typeof input.includeSheathing === 'boolean'
           ? input.includeSheathing
-          : jobDomain === 'siding' || jobDomain === 'stone-veneer' || jobDomain === 'sheathing',
+          : input.sidingKind === 'architectural-concrete' || input.isRetainingWall === true
+            ? false
+            : jobDomain === 'siding' || jobDomain === 'stone-veneer' || jobDomain === 'sheathing',
       sheathingKind,
-      wrbKind: input.wrbKind ?? defaultWrb,
+      wrbKind:
+        input.wrbKind ??
+        (input.sidingKind === 'architectural-concrete' || input.isRetainingWall === true ? 'none' : defaultWrb),
       sidingKind: input.sidingKind ?? 'fiber-cement-lap',
       stoneVeneerKind: input.stoneVeneerKind,
       insulationKind: input.insulationKind,
       includeWeepScreed: typeof input.includeWeepScreed === 'boolean' ? input.includeWeepScreed : true,
       gradeClearanceIn:
-        typeof input.gradeClearanceIn === 'number' ? input.gradeClearanceIn : jobDomain === 'stone-veneer' ? 4 : 6,
+        typeof input.gradeClearanceIn === 'number'
+          ? input.gradeClearanceIn
+          : input.sidingKind === 'architectural-concrete' || input.isRetainingWall === true
+            ? 0
+            : jobDomain === 'stone-veneer'
+              ? 4
+              : 6,
       ...(Array.isArray(input.gradeProfile) ? { gradeProfile: input.gradeProfile } : {}),
       ...(typeof input.isRetainingWall === 'boolean' ? { isRetainingWall: input.isRetainingWall } : {}),
       ...(input.tileMaterial ? { tileMaterial: input.tileMaterial } : {}),

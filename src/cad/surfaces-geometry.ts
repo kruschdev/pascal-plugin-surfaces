@@ -17,7 +17,12 @@ import {
   Path,
   Shape,
 } from 'three'
-import { type SiteGradeSpec, sampleSiteGradeElevation, sampleWallGradeProfile } from '../surfaces/site-grade'
+import {
+  type SiteGradeSpec,
+  pointInSimplePolygon2D,
+  sampleSiteGradeElevation,
+  sampleWallGradeProfile,
+} from '../surfaces/site-grade'
 import {
   type CeilingSystemKind,
   type CounterEdgeProfile,
@@ -383,8 +388,14 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
     mesh.position.set(0, skinPosY, zOffset)
     container.add(mesh)
 
-    // Subtle architectural siding reveal strips or stone veneer base weep screed (split around doors)
+    // Subtle architectural siding reveal strips or stone veneer base weep screed (split around doors;
+    // omitted when sloped gradeProfile trims the wall bottom away from flat y = 0)
+    const hasSlopedGradeBottom =
+      Array.isArray(params.gradeProfile) &&
+      params.gradeProfile.length >= 2 &&
+      params.gradeProfile.some((p) => Number.isFinite(p.bottomYM) && Math.abs(p.bottomYM) > 0.01)
     if (
+      !hasSlopedGradeBottom &&
       params.jobDomain === 'siding' &&
       params.sidingKind !== 'stucco-3coat' &&
       params.sidingKind !== 'architectural-concrete'
@@ -396,7 +407,7 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
         drip.position.set((span.u0 + span.u1) / 2 - lenM / 2, 0.015, zOffset)
         container.add(drip)
       }
-    } else if (params.jobDomain === 'stone-veneer' && params.includeWeepScreed !== false) {
+    } else if (!hasSlopedGradeBottom && params.jobDomain === 'stone-veneer' && params.includeWeepScreed !== false) {
       const screedMat = pool.metalFlashing()
       for (const span of computeBaseTrimSpans(lenM, params.openings)) {
         const spanW = span.u1 - span.u0
@@ -953,17 +964,58 @@ export type SiteGradeCadParams = SiteGradeSpec & {
   readonly contourIntervalM?: number
 }
 
-function pointInSimplePolygon2D(x: number, z: number, poly: readonly Vec2[]): boolean {
-  let inside = false
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i]![0]
-    const zi = poly[i]![1]
-    const xj = poly[j]![0]
-    const zj = poly[j]![1]
-    const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi
-    if (intersect) inside = !inside
+function normalizeConvexCcw(poly: readonly Vec2[]): Vec2[] | null {
+  if (poly.length < 3) return null
+  let signedArea2 = 0
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]!
+    const b = poly[(i + 1) % poly.length]!
+    signedArea2 += a[0] * b[1] - b[0] * a[1]
   }
-  return inside
+  if (Math.abs(signedArea2) < 1e-6) return null
+  const ordered: Vec2[] = signedArea2 > 0 ? poly.map((p) => [p[0], p[1]]) : [...poly].reverse().map((p) => [p[0], p[1]])
+  for (let i = 0; i < ordered.length; i++) {
+    const a = ordered[i]!
+    const b = ordered[(i + 1) % ordered.length]!
+    const c = ordered[(i + 2) % ordered.length]!
+    const cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+    if (cross < -1e-6) return null
+  }
+  return ordered
+}
+
+function clipPolyAgainstConvexCcw(subject: readonly Vec2[], clipCcw: readonly Vec2[]): Vec2[] {
+  let out: Vec2[] = subject.map((p) => [p[0], p[1]])
+  for (let i = 0; i < clipCcw.length && out.length > 0; i++) {
+    const a = clipCcw[i]!
+    const b = clipCcw[(i + 1) % clipCcw.length]!
+    const ex = b[0] - a[0]
+    const ez = b[1] - a[1]
+    const inside = (p: Vec2) => ex * (p[1] - a[1]) - ez * (p[0] - a[0]) >= -1e-9
+    const intersect = (s: Vec2, e: Vec2): Vec2 => {
+      const dx = e[0] - s[0]
+      const dz = e[1] - s[1]
+      const denom = ex * dz - ez * dx
+      if (Math.abs(denom) < 1e-12) return [e[0], e[1]]
+      const t = ((s[0] - a[0]) * ez - (s[1] - a[1]) * ex) / denom
+      return [s[0] + dx * t, s[1] + dz * t]
+    }
+    const next: Vec2[] = []
+    for (let j = 0; j < out.length; j++) {
+      const s = out[(j + out.length - 1) % out.length]!
+      const e = out[j]!
+      const sIn = inside(s)
+      const eIn = inside(e)
+      if (eIn) {
+        if (!sIn) next.push(intersect(s, e))
+        next.push(e)
+      } else if (sIn) {
+        next.push(intersect(s, e))
+      }
+    }
+    out = next
+  }
+  return out
 }
 
 /**
@@ -1059,31 +1111,82 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
     }
   }
 
+  const uvScale =
+    params.surfaceKind === 'topcast-driveway' || params.surfaceKind === 'concrete-swale' ? 1.0 : 0.25
+  const convexCcw = normalizeConvexCcw(poly)
+
+  const emitUpwardTri = (
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number,
+  ) => {
+    // Ensure +Y upward normal: ((b - a) x (c - a)).y = (bz - az)*(cx - ax) - (bx - ax)*(cz - az)
+    const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az)
+    if (Math.abs(ny) < 1e-8) return
+    if (ny > 0) {
+      positions.push(ax, ay, az, bx, by, bz, cx, cy, cz)
+      uvs.push(ax * uvScale, az * uvScale, bx * uvScale, bz * uvScale, cx * uvScale, cz * uvScale)
+      if (contourLevels.length > 0) emitContourForTri(ax, ay, az, bx, by, bz, cx, cy, cz)
+    } else {
+      positions.push(ax, ay, az, cx, cy, cz, bx, by, bz)
+      uvs.push(ax * uvScale, az * uvScale, cx * uvScale, cz * uvScale, bx * uvScale, bz * uvScale)
+      if (contourLevels.length > 0) emitContourForTri(ax, ay, az, cx, cy, cz, bx, by, bz)
+    }
+  }
+
   for (let ix = 0; ix < nx; ix++) {
     const x0 = minX + ix * stepX
     const x1 = minX + (ix + 1) * stepX
     for (let iz = 0; iz < nz; iz++) {
       const z0 = minZ + iz * stepZ
       const z1 = minZ + (iz + 1) * stepZ
-      const cx = (x0 + x1) / 2
-      const cz = (z0 + z1) / 2
-      if (!pointInSimplePolygon2D(cx, cz, poly)) continue
 
       const y00 = gridY[ix]![iz]!
       const y10 = gridY[ix + 1]![iz]!
       const y01 = gridY[ix]![iz + 1]!
       const y11 = gridY[ix + 1]![iz + 1]!
 
-      // Triangle 1: (v00, v01, v10) -> +Y normal
-      positions.push(x0, y00, z0, x0, y01, z1, x1, y10, z0)
-      uvs.push(x0 * 0.25, z0 * 0.25, x0 * 0.25, z1 * 0.25, x1 * 0.25, z0 * 0.25)
-      // Triangle 2: (v10, v01, v11) -> +Y normal
-      positions.push(x1, y10, z0, x0, y01, z1, x1, y11, z1)
-      uvs.push(x1 * 0.25, z0 * 0.25, x0 * 0.25, z1 * 0.25, x1 * 0.25, z1 * 0.25)
-
-      if (contourLevels.length > 0) {
-        emitContourForTri(x0, y00, z0, x0, y01, z1, x1, y10, z0)
-        emitContourForTri(x1, y10, z0, x0, y01, z1, x1, y11, z1)
+      if (convexCcw) {
+        const in00 = pointInSimplePolygon2D(x0, z0, poly)
+        const in10 = pointInSimplePolygon2D(x1, z0, poly)
+        const in01 = pointInSimplePolygon2D(x0, z1, poly)
+        const in11 = pointInSimplePolygon2D(x1, z1, poly)
+        if (in00 && in10 && in01 && in11) {
+          emitUpwardTri(x0, y00, z0, x0, y01, z1, x1, y10, z0)
+          emitUpwardTri(x1, y10, z0, x0, y01, z1, x1, y11, z1)
+        } else {
+          // Exact Sutherland-Hodgman boundary clip so angled/trapezoidal edges meet earth-cut skirt watertight!
+          const clipped = clipPolyAgainstConvexCcw(
+            [
+              [x0, z0],
+              [x1, z0],
+              [x1, z1],
+              [x0, z1],
+            ],
+            convexCcw,
+          )
+          if (clipped.length >= 3) {
+            const verts = clipped.map(([vx, vz]) => [vx, sampleSiteGradeElevation(params, vx, vz), vz] as const)
+            const v0 = verts[0]!
+            for (let k = 1; k < verts.length - 1; k++) {
+              const va = verts[k]!
+              const vb = verts[k + 1]!
+              emitUpwardTri(v0[0], v0[1], v0[2], va[0], va[1], va[2], vb[0], vb[1], vb[2])
+            }
+          }
+        }
+      } else {
+        const cx = (x0 + x1) / 2
+        const cz = (z0 + z1) / 2
+        if (!pointInSimplePolygon2D(cx, cz, poly)) continue
+        emitUpwardTri(x0, y00, z0, x0, y01, z1, x1, y10, z0)
+        emitUpwardTri(x1, y10, z0, x0, y01, z1, x1, y11, z1)
       }
     }
   }

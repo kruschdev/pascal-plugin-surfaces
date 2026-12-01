@@ -131,6 +131,38 @@ export function buildSurfacesBom(
     }
   }
 
+  // Roll up surfaces:site-grade contoured terrain & hardscape grading schedules into unified BOM
+  for (const sg of schedule.siteGradeSchedule ?? []) {
+    if (sg.slopedAreaSqft <= 0 || sg.totalUsd <= 0) continue
+    const skuId = `sg-${sg.surfaceKind}`
+    const unitRate = round2(sg.totalUsd / Math.max(0.01, sg.slopedAreaSqft))
+    const unitMat = round2(unitRate * 0.6)
+    const matUsd = round2(sg.totalUsd * 0.6)
+    const labUsd = round2(sg.totalUsd - matUsd)
+    const labHrs = laborRateUsd > 0 ? round2(labUsd / laborRateUsd) : 0
+    const key = `${skuId}::${unitMat}`
+    const cur = agg.get(key)
+    if (cur) {
+      cur.quantity = round2(cur.quantity + sg.slopedAreaSqft)
+      cur.materialUsd = round2(cur.materialUsd + matUsd)
+      cur.laborHours = round2(cur.laborHours + labHrs)
+      cur.laborUsd = round2(cur.laborUsd + labUsd)
+    } else {
+      agg.set(key, {
+        skuId,
+        domain: 'decking',
+        category: 'Site Grading & Hardscape',
+        item: `Sloped Site Grade (${sg.surfaceKind})`,
+        unit: 'sqft',
+        quantity: round2(sg.slopedAreaSqft),
+        unitMaterialUsd: unitMat,
+        materialUsd: matUsd,
+        laborHours: labHrs,
+        laborUsd: labUsd,
+      })
+    }
+  }
+
   const lines: SurfacesBomLine[] = [...agg.values()]
     .map((v) => ({
       ...v,

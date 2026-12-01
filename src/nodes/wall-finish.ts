@@ -348,6 +348,7 @@ export const surfacesWallFinishRenderDefinition: NodeDefinition<typeof SurfacesW
       n.panelingKind,
       n.plasterKind,
       n.trimPackage,
+      n.gradeProfile,
     ]),
   ports: getSurfacesWallFinishPorts,
   floorplan: buildSurfacesWallFinishFloorplan,

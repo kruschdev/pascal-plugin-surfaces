@@ -4,7 +4,10 @@ import { z } from 'zod'
 import { surfacesAgentOperations } from '../agent-operations'
 import { surfacesAgentTools } from '../agent-tools'
 import { buildSiteGradeCad, buildWallSurfaceCad } from '../cad/surfaces-geometry'
+import { surfacesWallFinishRenderDefinition } from '../nodes/wall-finish'
 import { auditSceneSurfaces } from '../surfaces/audit'
+import { calcSidingJob } from '../surfaces/calculators'
+import { buildSurfacesBom } from '../surfaces/pricing'
 import { buildSurfacesSchedule } from '../surfaces/schedule'
 import { computeSiteGradeMetrics, sampleSiteGradeElevation, sampleWallGradeProfile } from '../surfaces/site-grade'
 
@@ -175,5 +178,131 @@ describe('Sloped Site Grading & Wall Grade-Following Cladding', () => {
     expect(box.min.y).toBeCloseTo(0, 2)
     expect(box.max.y).toBeCloseTo(3.2, 2)
     expect(box.max.x - box.min.x).toBeCloseTo(8, 1)
+  })
+
+  test('audit-fix regressions (B1..B7, O4): geometryKey gradeProfile, concrete audit/BOM exemption, site-grade BOM rollup, clipped trapezoid CAD & diagonal slope metrics', () => {
+    // B1: wall-finish geometryKey tracks gradeProfile changes
+    const baseWall = surfacesWallFinishRenderDefinition.schema.parse({
+      id: 'srfwl_gp1',
+      name: 'Sloped Concrete Wall',
+      side: 'exterior',
+      jobDomain: 'siding',
+      sidingKind: 'architectural-concrete',
+    })
+    const slopedWall = {
+      ...baseWall,
+      gradeProfile: [
+        { u: 0, bottomYM: 0 },
+        { u: 4, bottomYM: 1.2 },
+      ],
+    }
+    expect(surfacesWallFinishRenderDefinition.geometryKey!(slopedWall)).not.toBe(
+      surfacesWallFinishRenderDefinition.geometryKey!(baseWall),
+    )
+
+    // B2: cast-in-place architectural-concrete / retaining wall passes audit with 0 errors without OSB/WRB/6" clearance
+    const scene: Record<string, any> = {
+      site_1: { id: 'site_1', type: 'site', children: ['bldg_1'] },
+      bldg_1: { id: 'bldg_1', type: 'building', parentId: 'site_1', children: ['lvl_1'] },
+      lvl_1: { id: 'lvl_1', type: 'level', parentId: 'bldg_1', level: 0, height: 3.2, children: [] },
+    }
+    const wallOp = surfacesAgentOperations.surfaces_apply_wall_finish(
+      scene as any,
+      {
+        levelId: 'lvl_1',
+        side: 'exterior',
+        jobDomain: 'siding',
+        sidingKind: 'architectural-concrete',
+        isRetainingWall: true,
+      },
+      { activeLevelId: 'lvl_1' },
+    )
+    const createdWall = wallOp.changes.create![0]!.node as any
+    expect(createdWall.includeSheathing).toBe(false)
+    expect(createdWall.wrbKind).toBe('none')
+    expect(createdWall.gradeClearanceIn).toBe(0)
+    scene[createdWall.id] = createdWall
+    const concAudit = auditSceneSurfaces(scene, { climateZone: '3B' })
+    expect(concAudit.errorCount).toBe(0)
+
+    // B3: architectural-concrete siding recipe emits concrete SKU + caulk, ZERO wood starter strips / nails / frieze
+    const concJob = calcSidingJob({ netAreaSqft: 320, sidingKind: 'architectural-concrete', perimeterLf: 40 })
+    expect(concJob.recipeId).toBe('siding:architectural-concrete')
+    expect(concJob.lines.some((l) => l.skuId === 'sd-arch-concrete')).toBe(true)
+    expect(concJob.lines.some((l) => l.skuId === 'sd-nails-lb' || l.skuId === 'sd-starter-12ft' || l.skuId === 'sd-frieze-12ft')).toBe(false)
+
+    // B4 & B6: site-grade rolls into buildSurfacesBom() and filters AABB points outside trapezoidal polygon
+    const trapPoly: Array<[number, number]> = [
+      [-6, -20],
+      [18, -20],
+      [24, 30],
+      [-2, 26],
+    ]
+    const diagMetrics = computeSiteGradeMetrics({
+      polygon: trapPoly,
+      surfaceKind: 'topcast-driveway',
+      slopePct: 10,
+      slopeDirectionDeg: 45,
+      originElevationY: 0,
+    })
+    expect(diagMetrics.effectiveSlopePct).toBeGreaterThan(7)
+    expect(diagMetrics.effectiveSlopePct).toBeLessThan(12)
+
+    const sgOp = surfacesAgentOperations.surfaces_place_site_grade(
+      scene as any,
+      {
+        name: 'Trapezoidal Lot',
+        polygon: trapPoly,
+        surfaceKind: 'topcast-driveway',
+        slopePct: 6,
+        slopeDirectionDeg: -90,
+        hasRetainingWall: true,
+      },
+      { activeLevelId: 'lvl_1' },
+    )
+    scene[sgOp.result.nodeId] = sgOp.changes.create![0]!.node
+    const bom = buildSurfacesBom(scene, { climateZone: '3B' })
+    expect(bom.lines.some((l) => l.skuId === 'sg-topcast-driveway')).toBe(true)
+    expect(bom.grandTotalUsd).toBeGreaterThanOrEqual(sgOp.result.metrics.estimatedCostUsd)
+
+    // B5 & O4: clipped trapezoidal terrain stays strictly inside polygon bounds (zero jagged overhang) and uses 1.0 UV scale for topcast-driveway
+    const trapCad = buildSiteGradeCad({
+      polygon: trapPoly,
+      surfaceKind: 'topcast-driveway',
+      slopePct: 8,
+      slopeDirectionDeg: -90,
+      gridResolutionM: 1.5,
+      includeSkirt: false,
+    })
+    const topMesh = trapCad.children.find((c) => c.name === 'site-grade-terrain-top') as Mesh
+    const pos = topMesh.geometry.getAttribute('position')
+    const uv = topMesh.geometry.getAttribute('uv')
+    // Every vertex must stay inside or on the trapezoidal boundary (left edge x >= -6 + 4*(z+20)/46)
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i)
+      const vz = pos.getZ(i)
+      const minAllowedX = -6 + (4 * (vz + 20)) / 46 - 0.02
+      expect(vx).toBeGreaterThanOrEqual(minAllowedX)
+    }
+    // O4: topcast-driveway UV matches 1.0 world-meter scale
+    expect(Math.abs(uv.getX(0) - pos.getX(0))).toBeLessThan(1e-4)
+
+    // B7: sloped siding wall skips flat y=0.015 horizontal drip strip
+    const slopedSiding = buildWallSurfaceCad({
+      start: [0, 0],
+      end: [6, 0],
+      heightM: 3.2,
+      wallThicknessM: 0.2,
+      side: 'exterior',
+      exteriorNormalSign: 1,
+      jobDomain: 'siding',
+      sidingKind: 'fiber-cement-lap',
+      gradeProfile: [
+        { u: 0, bottomYM: 0.8 },
+        { u: 6, bottomYM: 1.6 },
+      ],
+    })
+    const slopedBox = new Box3().setFromObject(slopedSiding)
+    expect(slopedBox.min.y).toBeGreaterThan(0.75)
   })
 })

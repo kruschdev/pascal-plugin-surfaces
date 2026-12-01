@@ -347,8 +347,10 @@ export function auditSceneSurfaces(
       const includeSheathing = n.includeSheathing !== false
       const wrbKind = String(n.wrbKind ?? 'tyvek-housewrap')
       const clearanceIn = typeof n.gradeClearanceIn === 'number' ? n.gradeClearanceIn : 6
+      const isCastConcreteOrRetaining =
+        domain === 'siding' && (n.sidingKind === 'architectural-concrete' || n.isRetainingWall === true)
 
-      if (!includeSheathing && (domain === 'siding' || domain === 'stone-veneer')) {
+      if (!isCastConcreteOrRetaining && !includeSheathing && (domain === 'siding' || domain === 'stone-veneer')) {
         push(
           'SRF-IRC-R602-10-SHEATHING',
           'error',
@@ -358,7 +360,7 @@ export function auditSceneSurfaces(
           [n.id],
         )
       }
-      if (wrbKind === 'none' && (domain === 'siding' || domain === 'stone-veneer')) {
+      if (!isCastConcreteOrRetaining && wrbKind === 'none' && (domain === 'siding' || domain === 'stone-veneer')) {
         push(
           'SRF-IRC-R703-2-WRB',
           'error',
@@ -368,7 +370,7 @@ export function auditSceneSurfaces(
           [n.id],
         )
       }
-      if (domain === 'siding') {
+      if (domain === 'siding' && !isCastConcreteOrRetaining) {
         const minClearance = n.sidingKind === 'brick-veneer' ? 4 : 6
         if (clearanceIn < minClearance) {
           push(

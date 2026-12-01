@@ -491,7 +491,9 @@ export function calcSidingJob(input: SidingJobInput): EvaluatedSurfaceJob {
       ? 'siding:vinyl-lap'
       : sidingKind === 'board-and-batten'
         ? 'siding:board-and-batten'
-        : 'siding:fiber-cement-lap'
+        : sidingKind === 'architectural-concrete'
+          ? 'siding:architectural-concrete'
+          : 'siding:fiber-cement-lap'
   const recipe = input.customRecipes?.[recipeId] ?? BUILTIN_SURFACE_RECIPES[recipeId]!
 
   const safeArea = Number.isFinite(input.netAreaSqft) ? Math.max(0, input.netAreaSqft) : 0

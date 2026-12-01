@@ -59,6 +59,19 @@ function smoothstep01(t: number): number {
   return c * c * (3 - 2 * c)
 }
 
+export function pointInSimplePolygon2D(x: number, z: number, poly: readonly Vec2[]): boolean {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = finiteOr(poly[i]?.[0], 0)
+    const zi = finiteOr(poly[i]?.[1], 0)
+    const xj = finiteOr(poly[j]?.[0], 0)
+    const zj = finiteOr(poly[j]?.[1], 0)
+    const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
 /**
  * Evaluate exact terrain elevation `Y` (meters) at world `(x, z)` from a `SiteGradeSpec`.
  *
@@ -242,6 +255,7 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
     for (let iz = 0; iz <= nz; iz++) {
       const x = minX + ix * stepX
       const z = minZ + iz * stepZ
+      if (!pointInSimplePolygon2D(x, z, poly)) continue
       const y = sampleSiteGradeElevation(spec, x, z)
       if (y < minY) minY = y
       if (y > maxY) maxY = y
@@ -257,13 +271,33 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
       samples += 1
     }
   }
+  if (samples === 0) {
+    let cx = 0
+    let cz = 0
+    for (const p of poly) {
+      cx += finiteOr(p[0], 0)
+      cz += finiteOr(p[1], 0)
+    }
+    cx /= poly.length
+    cz /= poly.length
+    const y = sampleSiteGradeElevation(spec, cx, cz)
+    minY = y
+    maxY = y
+    sumSlopeFactor = 1
+    sumDepthM = Math.max(0, y - baseDatumY)
+    samples = 1
+  }
 
   if (!Number.isFinite(minY)) minY = 0
   if (!Number.isFinite(maxY)) maxY = 0
   const verticalRiseM = Math.max(0, maxY - minY)
   const avgSlopeFactor = samples > 0 ? sumSlopeFactor / samples : 1
   const slopedAreaSqft = round2(planAreaSqft * avgSlopeFactor)
-  const runM = Math.max(0.5, spec.slopeAxis === 'x' ? spanX : spanZ)
+  const hasProfile = Array.isArray(spec.slopeProfile) && spec.slopeProfile.length >= 2
+  const dirRad = (finiteOr(spec.slopeDirectionDeg, -90) * Math.PI) / 180
+  const runM = hasProfile
+    ? Math.max(0.5, spec.slopeAxis === 'x' ? spanX : spanZ)
+    : Math.max(0.5, Math.abs(spanX * Math.cos(dirRad)) + Math.abs(spanZ * Math.sin(dirRad)))
   const effectiveSlopePct = round2((verticalRiseM / runM) * 100)
   const maxLocalSlopePct = round2(maxLocalSlope * 100)
   const avgDepthM = samples > 0 ? sumDepthM / samples : 0
