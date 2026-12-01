@@ -21,21 +21,41 @@ export default function SurfacesInspectorCard({ node }: { node?: AnyNode }) {
   const setActiveTab = useSurfacesUi((s) => s.setActiveTab)
 
   const raw = node as unknown as SceneNodeLike | undefined
+  // Temporarily treat the inspected node as present & visible so hidden/peeled/SSR nodes always display live audit findings & job costs
+  const effectiveNodes = useMemo(() => {
+    if (!raw) return nodes
+    if (nodes[raw.id] && raw.visible !== false) return nodes
+    return {
+      ...nodes,
+      [raw.id]: { ...raw, visible: true },
+    }
+  }, [nodes, raw])
   const sceneAssembly = useMemo(() => {
-    const allAsm = Object.values(nodes).filter((n) => n.type === 'surfaces:assembly' && n.visible !== false)
+    const allAsm = Object.values(effectiveNodes).filter((n) => n.type === 'surfaces:assembly')
     const nodeLevelId = raw?.parentId
     return (nodeLevelId ? allAsm.find((n) => n.parentId === nodeLevelId) : undefined) ?? allAsm[0]
-  }, [nodes, raw?.parentId])
+  }, [effectiveNodes, raw?.parentId])
   const effectiveClimateZone: ClimateZone =
     (sceneAssembly?.climateZone as ClimateZone | undefined) ?? uiClimateZone
 
-  const audit = useMemo(() => auditSceneSurfaces(nodes, { climateZone: effectiveClimateZone }), [nodes, effectiveClimateZone])
-  const schedule = useMemo(() => buildSurfacesSchedule(nodes, { climateZone: effectiveClimateZone }), [nodes, effectiveClimateZone])
+  const audit = useMemo(
+    () => auditSceneSurfaces(effectiveNodes, { climateZone: effectiveClimateZone }),
+    [effectiveNodes, effectiveClimateZone],
+  )
+  const schedule = useMemo(
+    () => buildSurfacesSchedule(effectiveNodes, { climateZone: effectiveClimateZone }),
+    [effectiveNodes, effectiveClimateZone],
+  )
 
   if (!raw) return null
+  const isHiddenNode = raw.visible === false
 
   const nodeFindings = audit.findings.filter((f) => f.nodeIds.includes(raw.id))
   const nodeJobs = schedule.evaluatedJobs.filter((j) => j.nodeId === raw.id)
+  const siteGradeRow =
+    raw.type === 'surfaces:site-grade'
+      ? schedule.siteGradeSchedule.find((r) => r.nodeId === raw.id)
+      : undefined
   const errorCount = nodeFindings.filter((f) => f.severity === 'error').length
   const warningCount = nodeFindings.filter((f) => f.severity === 'warning').length
   const hasError = errorCount > 0
@@ -66,6 +86,7 @@ export default function SurfacesInspectorCard({ node }: { node?: AnyNode }) {
         }}
       >
         {badgeText}
+        {isHiddenNode ? ' · Hidden Layer' : ''}
       </div>
 
       {nodeFindings.map((f) => (
@@ -73,6 +94,41 @@ export default function SurfacesInspectorCard({ node }: { node?: AnyNode }) {
           <strong>{f.codeRef}:</strong> {f.title}
         </div>
       ))}
+
+      {raw.type === 'surfaces:site-grade' && siteGradeRow && (
+        <div
+          style={{
+            padding: 8,
+            borderRadius: 6,
+            border: '1px solid rgba(255,255,255,0.12)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <div style={{ fontWeight: 600, fontSize: 11 }}>
+            {siteGradeRow.name} (${siteGradeRow.totalUsd.toFixed(2)})
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, opacity: 0.85 }}>
+            <span>Sloped Area</span>
+            <span>{siteGradeRow.slopedAreaSqft.toFixed(1)} sqft</span>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, opacity: 0.85 }}>
+            <span>Earthwork Volume</span>
+            <span>{siteGradeRow.earthVolumeCuYd.toFixed(2)} cu yd</span>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, opacity: 0.85 }}>
+            <span>Slope (Effective / Max)</span>
+            <span>
+              {siteGradeRow.effectiveSlopePct.toFixed(1)}% / {siteGradeRow.maxLocalSlopePct.toFixed(1)}%
+            </span>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, opacity: 0.85 }}>
+            <span>Estimated Cost</span>
+            <span>${siteGradeRow.totalUsd.toFixed(2)}</span>
+          </div>
+        </div>
+      )}
 
       {nodeJobs.map((entry, idx) => (
         <div

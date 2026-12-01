@@ -1,5 +1,5 @@
 /**
- * Auto-derived Pascal Inspector Parametrics for all 5 `surfaces:*` node kinds (`src/nodes/parametrics.ts`).
+ * Auto-derived Pascal Inspector Parametrics for all 6 `surfaces:*` node kinds (`src/nodes/parametrics.ts`).
  */
 
 import type { ParametricDescriptor } from '@pascal-app/core'
@@ -117,6 +117,7 @@ export const surfacesWallFinishParametrics: ParametricDescriptor<SurfacesWallFin
         { key: 'stoneVeneerKind', kind: 'enum', options: [...StoneVeneerKindEnum.options] },
         { key: 'includeWeepScreed', kind: 'boolean', label: 'Base Weep Screed (IRC R703)' },
         { key: 'gradeClearanceIn', kind: 'number', unit: 'in', min: 0, max: 24, step: 1 },
+        { key: 'isRetainingWall', kind: 'boolean', label: 'Engineered Concrete Retaining Wall' },
       ],
     },
     {
@@ -125,7 +126,9 @@ export const surfacesWallFinishParametrics: ParametricDescriptor<SurfacesWallFin
         { key: 'tileMaterial', kind: 'enum', options: [...TileMaterialEnum.options] },
         { key: 'tileSize', kind: 'enum', options: [...TileSizeEnum.options] },
         { key: 'tileAreaKind', kind: 'enum', options: [...TileAreaEnum.options] },
+        { key: 'tilePattern', kind: 'enum', options: [...TilePatternEnum.options] },
         { key: 'groutKind', kind: 'enum', options: ['sanded', 'unsanded', 'epoxy'] },
+        { key: 'includeBackerBoard', kind: 'boolean', label: 'Cement Backer Board (TCNA)' },
         { key: 'includeWaterproofing', kind: 'boolean', label: 'Wet-Area Waterproofing Membrane' },
         { key: 'panelingKind', kind: 'enum', options: [...WallPanelingKindEnum.options] },
         { key: 'plasterKind', kind: 'enum', options: [...PlasterKindEnum.options] },

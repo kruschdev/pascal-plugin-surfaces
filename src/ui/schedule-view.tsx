@@ -25,7 +25,10 @@ import { buildSurfacesSchedule } from '../surfaces/schedule'
 import {
   type ClimateZone,
   DOMAIN_LABELS,
+  type RoofingKind,
   type SceneNodeLike,
+  type SheathingKind,
+  type SidingKind,
   type SurfaceDomain,
 } from '../surfaces/tables'
 import SurfacesCutawayView from './assembly-cutaway-view'
@@ -109,10 +112,10 @@ export default function SurfacesScheduleView() {
   ])
   const [recipeStatus, setRecipeStatus] = useState<string | null>(null)
 
-  const sceneAssembly = useMemo(
-    () => Object.values(record).find((n) => n.type === 'surfaces:assembly' && n.visible !== false),
-    [record],
-  )
+  const sceneAssembly = useMemo(() => {
+    const allAsm = Object.values(record).filter((n) => n.type === 'surfaces:assembly')
+    return (selectedLevelId ? allAsm.find((n) => n.parentId === selectedLevelId) : undefined) ?? allAsm[0]
+  }, [record, selectedLevelId])
   const effectiveClimateZone: ClimateZone =
     (sceneAssembly?.climateZone as ClimateZone | undefined) ?? climateZone
 
@@ -240,11 +243,14 @@ export default function SurfacesScheduleView() {
     const csv = formatSurfacesBomCsv(bom)
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'pascal-surfaces-bom.csv'
-    a.click()
-    URL.revokeObjectURL(url)
+    try {
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'pascal-surfaces-bom.csv'
+      a.click()
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
   }
 
   return (
@@ -580,6 +586,38 @@ export default function SurfacesScheduleView() {
               ))}
             </tbody>
           </table>
+
+          {schedule.siteGradeSchedule.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <strong>Sloped Site Grading &amp; Drainage Schedule (IRC R401.3)</strong>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', borderBottom: '1px solid rgba(255,255,255,0.15)' }}>
+                    <th style={{ padding: 6 }}>Site Grade</th>
+                    <th style={{ padding: 6 }}>Surface Kind</th>
+                    <th style={{ padding: 6 }}>Plan SqFt</th>
+                    <th style={{ padding: 6 }}>Sloped SqFt</th>
+                    <th style={{ padding: 6 }}>Slope %</th>
+                    <th style={{ padding: 6 }}>Earth Vol (cu yd)</th>
+                    <th style={{ padding: 6 }}>Est. Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {schedule.siteGradeSchedule.map((sg) => (
+                    <tr key={sg.nodeId} style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                      <td style={{ padding: 6 }}>{sg.name}</td>
+                      <td style={{ padding: 6 }}>{sg.surfaceKind}</td>
+                      <td style={{ padding: 6 }}>{sg.planAreaSqft}</td>
+                      <td style={{ padding: 6 }}>{sg.slopedAreaSqft}</td>
+                      <td style={{ padding: 6 }}>{sg.effectiveSlopePct}% (max {sg.maxLocalSlopePct}%)</td>
+                      <td style={{ padding: 6 }}>{sg.earthVolumeCuYd}</td>
+                      <td style={{ padding: 6 }}>${sg.totalUsd.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -672,10 +710,10 @@ export default function SurfacesScheduleView() {
       {activeTab === 'cutaway' && (
         <SurfacesCutawayView
           preset={cutawayPreset}
-          sidingKind={exteriorSiding}
-          sheathingKind={exteriorSheathing}
+          sidingKind={(sceneAssembly?.exteriorSiding as SidingKind | undefined) ?? exteriorSiding}
+          sheathingKind={(sceneAssembly?.exteriorSheathing as SheathingKind | undefined) ?? exteriorSheathing}
           insulationKind={schedule.insulationSummary.wallInsulationKind}
-          roofingKind={roofMaterial}
+          roofingKind={(sceneAssembly?.roofMaterial as RoofingKind | undefined) ?? roofMaterial}
           onChangePreset={setCutawayPreset}
         />
       )}

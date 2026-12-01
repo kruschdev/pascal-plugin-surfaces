@@ -16,6 +16,7 @@ export default function SurfacesChatCard({ toolName, output, state, actions }: C
     | { errorCount?: number; warningCount?: number; passed?: boolean }
     | undefined
   const nodeId = typeof data?.nodeId === 'string' ? data.nodeId : null
+  const recipeId = typeof data?.recipeId === 'string' ? data.recipeId : null
 
   return (
     <div
@@ -35,6 +36,11 @@ export default function SurfacesChatCard({ toolName, output, state, actions }: C
       </div>
       {output?.text && <div style={{ opacity: 0.85 }}>{output.text}</div>}
       {summary && <div style={{ fontSize: 11 }}>{summary}</div>}
+      {recipeId && (
+        <div style={{ fontSize: 11 }}>
+          <strong>Custom Recipe:</strong> {recipeId}
+        </div>
+      )}
       {audit && (
         <div style={{ fontSize: 11 }}>
           <strong>Code Audit:</strong> {audit.passed ? 'PASSED (0 errors)' : `${audit.errorCount ?? 0} error(s), ${audit.warningCount ?? 0} warning(s)`}
@@ -58,7 +64,19 @@ export default function SurfacesChatCard({ toolName, output, state, actions }: C
         <button
           type="button"
           onClick={() => {
-            useSurfacesUi.getState().setActiveTab(audit && !bom ? 'audit' : bom ? 'bom' : 'rooms')
+            const nextTab =
+              toolName === 'surfaces_define_recipe' || recipeId
+                ? 'recipes'
+                : audit && !bom
+                  ? 'audit'
+                  : bom
+                    ? 'bom'
+                    : toolName === 'surfaces_place_counter_slab'
+                      ? 'stone-slabs'
+                      : toolName === 'surfaces_place_site_grade' || toolName === 'surfaces_apply_roof_finish'
+                        ? 'envelope'
+                        : 'rooms'
+            useSurfacesUi.getState().setActiveTab(nextTab)
             actions.openView(SURFACES_SCHEDULE_VIEW_ID)
           }}
           style={{ background: 'transparent', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: 11, padding: 0 }}

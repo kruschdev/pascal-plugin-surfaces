@@ -218,7 +218,17 @@ export const surfacesAgentOperations = {
       ...(input.tileMaterial ? { tileMaterial: input.tileMaterial } : {}),
       ...(input.tileSize ? { tileSize: input.tileSize } : {}),
       ...(input.tileAreaKind ? { tileAreaKind: input.tileAreaKind } : {}),
+      ...(input.tilePattern ? { tilePattern: input.tilePattern } : {}),
       ...(input.groutKind ? { groutKind: input.groutKind } : {}),
+      ...(typeof input.includeBackerBoard === 'boolean'
+        ? { includeBackerBoard: input.includeBackerBoard }
+        : jobDomain === 'tiling'
+          ? {
+              includeBackerBoard:
+                WET_TILE_AREAS.has(String(input.tileAreaKind ?? 'accent-wall') as TileAreaKind) &&
+                String(input.tileAreaKind ?? 'accent-wall') !== 'pool-waterline',
+            }
+          : {}),
       ...(typeof input.includeWaterproofing === 'boolean'
         ? { includeWaterproofing: input.includeWaterproofing }
         : jobDomain === 'tiling'
@@ -350,12 +360,15 @@ export const surfacesAgentOperations = {
     if (hostRoofId && !hostRoof) {
       refuse('roof_not_found', `Host roof "${hostRoofId}" was not found in the scene.`)
     }
-    const levelId = resolveLevelId(
+    const requestedLevelId = resolveLevelId(
       nodes,
       input.levelId !== undefined ? (input.levelId as string) : (hostRoof?.levelId || undefined),
       ctx,
     )
-    if (!levelId) refuse('level_not_found', 'No level found in scene to host roof finish.')
+    if (!requestedLevelId) refuse('level_not_found', 'No level found in scene to host roof finish.')
+    const hostRoofLevelId =
+      hostRoof?.levelId && rec[hostRoof.levelId]?.type === 'level' ? hostRoof.levelId : undefined
+    const levelId = hostRoofLevelId ?? requestedLevelId
     const id = deterministicId('srfrf', nodes)
     const roofingKind = String(input.roofingKind ?? 'asphalt-architectural')
     const name = String(input.name ?? `Roof Finish (${roofingKind})`)
@@ -422,7 +435,12 @@ export const surfacesAgentOperations = {
     const id = deterministicId('srfsl', nodes)
     const slabKind = String(input.slabKind ?? 'granite-polished')
     const roomName = String(input.roomName ?? 'Kitchen')
+    const app = String(input.application ?? 'kitchen-counter')
     const name = String(input.name ?? `${roomName} ${slabKind}`)
+    const defaultCutoutCount =
+      app === 'kitchen-counter' || app === 'vanity' || app === 'bath-vanity' || app === 'laundry-folding' ? 1 : 0
+    const defaultIncludeBacksplash =
+      app === 'kitchen-counter' || app === 'vanity' || app === 'bath-vanity' || app === 'bar-top'
 
     const node = {
       object: 'node',
@@ -435,17 +453,18 @@ export const surfacesAgentOperations = {
       position: input.position ?? [0, 0.914, 0],
       rotation: typeof input.rotation === 'number' ? input.rotation : 0,
       roomName,
-      application: input.application ?? 'kitchen-counter',
+      application: app,
       slabKind,
       thicknessCm: input.thicknessCm === 2 ? 2 : 3,
       lengthM: typeof input.lengthM === 'number' ? input.lengthM : 2.44,
       depthM: typeof input.depthM === 'number' ? input.depthM : 0.65,
       edgeProfile: input.edgeProfile ?? 'eased',
-      cutoutCount: typeof input.cutoutCount === 'number' ? input.cutoutCount : 1,
+      cutoutCount: typeof input.cutoutCount === 'number' ? input.cutoutCount : defaultCutoutCount,
       overhangIn: typeof input.overhangIn === 'number' ? input.overhangIn : 1.5,
       hasSupportBrackets: input.hasSupportBrackets ?? true,
       sealed: input.sealed ?? true,
-      includeBacksplash: input.includeBacksplash ?? true,
+      includeBacksplash:
+        typeof input.includeBacksplash === 'boolean' ? input.includeBacksplash : defaultIncludeBacksplash,
       ...(typeof input.customRecipeId === 'string' && input.customRecipeId ? { customRecipeId: input.customRecipeId } : {}),
       ...(input.recipeOverride && typeof input.recipeOverride === 'object' ? { recipeOverride: input.recipeOverride } : {}),
     } as unknown as AnyNode
@@ -599,9 +618,15 @@ export const surfacesAgentOperations = {
     if (!Array.isArray(input.polygon) || input.polygon.length < 3) {
       refuse('invalid_polygon', 'surfaces_place_site_grade requires a polygon with at least 3 [x, z] points.')
     }
+    if (input.levelId !== undefined) {
+      const target = nodes[input.levelId] as { type?: string } | undefined
+      if (!target || (target.type !== 'level' && target.type !== 'site')) {
+        refuse('level_not_found', `Level or site "${input.levelId}" was not found in the scene.`)
+      }
+    }
     const siteNode = Object.values(nodes).find((n) => (n as { type?: string }).type === 'site') as { id: string } | undefined
     const parentId =
-      (input.levelId && nodes[input.levelId] ? input.levelId : null) ??
+      input.levelId ??
       siteNode?.id ??
       resolveLevelId(nodes, undefined, ctx)
     if (!parentId) refuse('level_not_found', 'No site or level found in scene to host site grade.')

@@ -82,14 +82,16 @@ function mergeOverride(basePatches: readonly MaterialRulePatch[], user?: RecipeO
     const prev = byId.get(p.ruleId)
     byId.set(p.ruleId, prev ? { ...prev, ...p } : p)
   }
-  for (const p of user?.rulePatches ?? []) {
+  const userPatches = Array.isArray(user?.rulePatches) ? user.rulePatches : []
+  for (const p of userPatches) {
+    if (!p || typeof p.ruleId !== 'string') continue
     const prev = byId.get(p.ruleId)
     byId.set(p.ruleId, prev ? { ...prev, ...p } : p)
   }
   return {
-    wastePct: user?.wastePct ?? defaultWastePct,
+    wastePct: typeof user?.wastePct === 'number' && Number.isFinite(user.wastePct) ? user.wastePct : defaultWastePct,
     rulePatches: [...byId.values()],
-    extraRules: user?.extraRules,
+    extraRules: Array.isArray(user?.extraRules) ? user.extraRules : undefined,
   }
 }
 
@@ -874,6 +876,12 @@ export function calcTilingJob(input: TilingJobInput): EvaluatedSurfaceJob {
     { ruleId: 'grout', skuId: GROUT_SKU_MAP[groutKind], coverageOverride: GROUT_SQFT_PER_25LB_BAG[groutKind] },
   ]
 
+  const explicitBacker = input.includeBackerBoard === true && input.substrateWood !== false
+  const needsBacker =
+    explicitBacker ||
+    Boolean(input.substrateWood ?? (areaKind === 'floor' || areaKind === 'shower-floor')) ||
+    WET_TILE_AREAS.has(areaKind)
+
   return evaluateSurfaceJob({
     recipe,
     metrics: {
@@ -887,9 +895,7 @@ export function calcTilingJob(input: TilingJobInput): EvaluatedSurfaceJob {
     },
     ctx: {
       wetArea: input.includeWaterproofing ?? WET_TILE_AREAS.has(areaKind),
-      substrateWood:
-        (input.includeBackerBoard ?? true) &&
-        (input.substrateWood ?? (areaKind === 'floor' || areaKind === 'shower-floor')),
+      substrateWood: (input.includeBackerBoard ?? true) && needsBacker,
       needsSealer: matSpec.isNaturalStone,
       patternWasteMult,
       laborRateUsd: input.laborRateUsd,

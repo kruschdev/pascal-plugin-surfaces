@@ -445,7 +445,7 @@ describe('Round 7 /audit-fix Regression Suite (BUG-R7-01..CON-R7-04)', () => {
     expect(flJobs.some((j) => j.nodeName.includes('Ceiling Drywall'))).toBe(true)
     expect(flJobs.some((j) => j.nodeName.includes('Interior Trim'))).toBe(true)
     const tileJob = sched.evaluatedJobs.find((j) => j.nodeId === 'w_ext_tile_nobacker')!.job
-    expect(tileJob.lines.some((l) => l.ruleId === 'backer-board')).toBe(false)
+    expect(tileJob.lines.some((l) => l.ruleId === 'cement-board')).toBe(false)
 
     // R7-P4-03: metal roof synthetic underlayment skips injected ice-shield-eave when user disables it
     const metalDisabled = calcRoofingJob({

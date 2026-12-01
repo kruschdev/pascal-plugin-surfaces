@@ -16,10 +16,12 @@ import {
   Mesh,
   Path,
   Shape,
+  ShapeUtils,
+  Vector2,
 } from 'three'
 import {
   type SiteGradeSpec,
-  pointInSimplePolygon2D,
+  pointInOrOnSimplePolygon2D,
   sampleSiteGradeElevation,
   sampleWallGradeProfile,
 } from '../surfaces/site-grade'
@@ -199,12 +201,20 @@ function createPunchedWallSkinGeometry(
   }
 
   for (const h of validHoles) {
-    const minLocalBottom = hasGradeProfile
-      ? Math.max(
-          sampleWallGradeProfile(lenM, gradeProfile, h.u0),
-          sampleWallGradeProfile(lenM, gradeProfile, h.u1),
-        ) + 0.02
-      : 0.02
+    let minLocalBottom = 0.02
+    if (hasGradeProfile) {
+      let maxRaw = Math.max(
+        sampleWallGradeProfile(lenM, gradeProfile, h.u0),
+        sampleWallGradeProfile(lenM, gradeProfile, (h.u0 + h.u1) * 0.5),
+        sampleWallGradeProfile(lenM, gradeProfile, h.u1),
+      )
+      for (const pt of gradeProfile!) {
+        if (Number.isFinite(pt.u) && Number.isFinite(pt.bottomYM) && pt.u > h.u0 && pt.u < h.u1) {
+          maxRaw = Math.max(maxRaw, pt.bottomYM, sampleWallGradeProfile(lenM, gradeProfile, pt.u))
+        }
+      }
+      minLocalBottom = Math.max(-4.0, Math.min(heightM - 0.15, maxRaw)) + 0.02
+    }
     const y0 = Math.max(h.y0, minLocalBottom)
     if (h.y1 - y0 < 0.15) continue
     const hole = new Path()
@@ -296,7 +306,7 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
     const holes = resolveDisjointWallHoles(lenM, heightM, params.openings)
 
     for (const sgn of signs) {
-      const zOffset = sgn * (wallHalfT + trimDepth / 2 + 0.002)
+      const zOffset = sgn * (wallHalfT + trimDepth / 2 + 0.014)
       // Baseboard split cleanly around floor-level doors
       for (const span of computeBaseTrimSpans(lenM, params.openings)) {
         const spanW = span.u1 - span.u0
@@ -328,7 +338,7 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
       // Door & window perimeter casing frames around openings (stepped proud of running trim to avoid coplanar Z-fighting)
       const casingW = 0.089
       const casingDepth = trimDepth + 0.004
-      const casingZ = sgn * (wallHalfT + casingDepth / 2 + 0.002)
+      const casingZ = sgn * (wallHalfT + casingDepth / 2 + 0.014)
       for (const h of holes) {
         const openW = h.u1 - h.u0
         const midX = (h.u0 + h.u1) / 2 - lenM / 2
@@ -354,6 +364,15 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
     return group
   }
 
+  // Step interior finish skins (`paint`, `plaster`, `tiling`, `wall-paneling`) and exterior cladding proud of
+  // `0.012m` drywall / sheathing substrates (`+0.001m` -> outer face `+0.013m`) at `+0.014m` standoff (zero Z-fighting).
+  const isProudFinishSkin =
+    params.jobDomain === 'paint' ||
+    params.jobDomain === 'plaster' ||
+    params.jobDomain === 'tiling' ||
+    params.jobDomain === 'wall-paneling' ||
+    params.jobDomain === 'siding' ||
+    params.jobDomain === 'stone-veneer'
   const skinT =
     params.jobDomain === 'stone-veneer'
       ? 0.036
@@ -361,7 +380,17 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
         ? 0.018
         : params.jobDomain === 'siding'
           ? 0.016
-          : 0.014
+          : params.jobDomain === 'drywall' || params.jobDomain === 'sheathing'
+            ? 0.012
+            : params.jobDomain === 'paint'
+              ? 0.004
+              : 0.014
+  const skinStandoffM =
+    params.jobDomain === 'drywall' || params.jobDomain === 'sheathing'
+      ? 0.001
+      : isProudFinishSkin
+        ? 0.014
+        : 0.002
   const primaryMat =
     params.jobDomain === 'stone-veneer'
       ? pool.stoneVeneerFor(params.stoneVeneerKind ?? 'manufactured-stone-veneer')
@@ -382,7 +411,7 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
   const skinGeo = createPunchedWallSkinGeometry(lenM, heightM, skinT, params.openings, params.gradeProfile)
   const skinPosY = skinGeo instanceof BoxGeometry ? heightM / 2 : 0
   for (const sgn of signs) {
-    const zOffset = sgn * (wallHalfT + skinT / 2 + 0.002)
+    const zOffset = sgn * (wallHalfT + skinT / 2 + skinStandoffM)
     const mesh = new Mesh(skinGeo, primaryMat)
     // ExtrudeGeometry rests at y = 0..heightM; BoxGeometry is centered at y = 0
     mesh.position.set(0, skinPosY, zOffset)
@@ -432,6 +461,7 @@ export type FloorSurfaceCadParams = {
   readonly tileAreaKind?: TileAreaKind
   readonly deckingKind?: DeckingKind
   readonly ceilingSystem?: CeilingSystemKind
+  readonly colorHex?: string
 }
 
 export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
@@ -445,7 +475,7 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
 
   const rawPoly = params.polygon
   if (!Array.isArray(rawPoly) || rawPoly.length < 3) return group
-  const poly: Vec2[] = rawPoly.map((p) => [safeNum(p[0], 0), safeNum(p[1], 0)])
+  const poly: Vec2[] = rawPoly.map((p) => [safeNum(p?.[0], 0, -1e4, 1e4), safeNum(p?.[1], 0, -1e4, 1e4)])
   const elevationY = safeNum(params.elevationY, 0.015, -50, 100)
   const pool = createSurfacesMaterialPool()
 
@@ -541,12 +571,12 @@ export function buildFloorSurfaceCad(params: FloorSurfaceCadParams): Group {
 
   const mat =
     params.jobDomain === 'ceiling'
-      ? pool.ceilingFor(params.ceilingSystem ?? 'drywall-flat')
+      ? pool.ceilingFor(params.ceilingSystem ?? 'drywall-flat', params.colorHex)
       : params.jobDomain === 'decking'
-        ? pool.deckingFor(params.deckingKind ?? 'composite-trex')
+        ? pool.deckingFor(params.deckingKind ?? 'composite-trex', params.colorHex)
         : params.jobDomain === 'tiling'
-          ? pool.tileFor(params.tileMaterial ?? 'porcelain')
-          : pool.flooringFor(params.flooringKind ?? 'solid-hardwood')
+          ? pool.tileFor(params.tileMaterial ?? 'porcelain', params.colorHex)
+          : pool.flooringFor(params.flooringKind ?? 'solid-hardwood', params.colorHex)
 
   const mesh = new Mesh(geom, mat)
   mesh.position.y =
@@ -563,6 +593,7 @@ export type RoofSurfaceCadParams = {
   readonly depthM: number
   readonly pitchDeg: number
   readonly roofingKind: RoofingKind
+  readonly colorHex?: string
 }
 
 export function buildRoofSurfaceCad(params: RoofSurfaceCadParams): Group {
@@ -574,7 +605,7 @@ export function buildRoofSurfaceCad(params: RoofSurfaceCadParams): Group {
   const d = safeNum(params.depthM, 6, 0.5, 100)
   const safePitchDeg = safeNum(params.pitchDeg, 26.57, 0, 60)
   const pitchRad = (safePitchDeg * Math.PI) / 180
-  const mat = pool.roofingFor(params.roofingKind)
+  const mat = pool.roofingFor(params.roofingKind, params.colorHex)
   const skinT = 0.025
 
   if (params.roofType === 'flat' || safePitchDeg <= 0.5) {
@@ -653,9 +684,11 @@ export type CounterSlabCadParams = {
   readonly thicknessCm: 2 | 3
   readonly slabKind: StoneSlabKind
   readonly edgeProfile: CounterEdgeProfile
+  readonly cutoutCount?: number
   readonly includeBacksplash?: boolean
   readonly overhangIn?: number
   readonly hasSupportBrackets?: boolean
+  readonly colorHex?: string
 }
 
 export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
@@ -666,12 +699,54 @@ export function buildCounterSlabCad(params: CounterSlabCadParams): Group {
   const lenM = safeNum(params.lengthM, 2.4, 0.4, 20)
   const depthM = safeNum(params.depthM, 0.65, 0.3, 5)
   const thickM = params.thicknessCm === 2 ? 0.02 : 0.03
-  const mat = pool.stoneSlabFor(params.slabKind)
+  const mat = pool.stoneSlabFor(params.slabKind, params.colorHex)
+  const cutoutCount =
+    typeof params.cutoutCount === 'number' && Number.isFinite(params.cutoutCount)
+      ? Math.max(0, Math.min(6, Math.floor(params.cutoutCount)))
+      : 0
 
-  // Primary stone slab resting at local y = 0..thickM
-  const slab = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(lenM, thickM, depthM), lenM, thickM, depthM), mat)
-  slab.position.set(0, thickM / 2, 0)
-  group.add(slab)
+  // Primary stone slab resting at local y = 0..thickM (punches sink/cooktop cutouts when sized >= 0.9m x 0.55m)
+  if (cutoutCount > 0 && lenM >= 0.9 && depthM >= 0.55) {
+    const shape = new Shape()
+    shape.moveTo(-lenM / 2, -depthM / 2)
+    shape.lineTo(lenM / 2, -depthM / 2)
+    shape.lineTo(lenM / 2, depthM / 2)
+    shape.lineTo(-lenM / 2, depthM / 2)
+    shape.closePath()
+
+    const marginX = 0.12
+    const marginZ = 0.10
+    const usableL = lenM - 2 * marginX
+    const holeCount = Math.min(cutoutCount, Math.max(1, Math.floor(usableL / 0.50)))
+    const slotW = usableL / holeCount
+    const holeW = Math.min(0.68, Math.max(0.28, slotW * 0.68))
+    const holeD = Math.min(0.44, Math.max(0.26, depthM - 2 * marginZ))
+
+    for (let i = 0; i < holeCount; i++) {
+      const cx = -usableL / 2 + slotW * (i + 0.5)
+      const x0 = cx - holeW / 2
+      const x1 = cx + holeW / 2
+      const y0 = -holeD / 2
+      const y1 = holeD / 2
+      const hole = new Path()
+      hole.moveTo(x0, y0)
+      hole.lineTo(x0, y1)
+      hole.lineTo(x1, y1)
+      hole.lineTo(x1, y0)
+      hole.closePath()
+      shape.holes.push(hole)
+    }
+
+    const slabGeo = new ExtrudeGeometry(shape, { depth: thickM, bevelEnabled: false })
+    slabGeo.rotateX(-Math.PI / 2)
+    const slab = new Mesh(slabGeo, mat)
+    slab.position.set(0, 0, 0)
+    group.add(slab)
+  } else {
+    const slab = new Mesh(applyWorldMeterBoxUvs(new BoxGeometry(lenM, thickM, depthM), lenM, thickM, depthM), mat)
+    slab.position.set(0, thickM / 2, 0)
+    group.add(slab)
+  }
 
   // Mitered waterfall skirt apron strictly below y = 0 (zero coplanar overlap with primary slab)
   if (params.edgeProfile === 'mitered-waterfall') {
@@ -1028,13 +1103,15 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
   const group = new Group()
   group.name = 'surfaces-site-grade-cad'
 
-  const poly = params.polygon
-  if (!Array.isArray(poly) || poly.length < 3) return group
+  const rawPoly = params.polygon
+  if (!Array.isArray(rawPoly) || rawPoly.length < 3) return group
+  const poly: Vec2[] = rawPoly.map((p) => [safeNum(p?.[0], 0, -1e4, 1e4), safeNum(p?.[1], 0, -1e4, 1e4)])
+  const cleanParams: SiteGradeCadParams = { ...params, polygon: poly }
 
-  const minX = Math.min(...poly.map((p) => safeNum(p[0], 0)))
-  const maxX = Math.max(...poly.map((p) => safeNum(p[0], 0)))
-  const minZ = Math.min(...poly.map((p) => safeNum(p[1], 0)))
-  const maxZ = Math.max(...poly.map((p) => safeNum(p[1], 0)))
+  const minX = Math.min(...poly.map((p) => p[0]))
+  const maxX = Math.max(...poly.map((p) => p[0]))
+  const minZ = Math.min(...poly.map((p) => p[1]))
+  const maxZ = Math.max(...poly.map((p) => p[1]))
   const spanX = Math.max(0.5, maxX - minX)
   const spanZ = Math.max(0.5, maxZ - minZ)
 
@@ -1053,7 +1130,7 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
     const x = minX + ix * stepX
     for (let iz = 0; iz <= nz; iz++) {
       const z = minZ + iz * stepZ
-      const y = sampleSiteGradeElevation(params, x, z)
+      const y = sampleSiteGradeElevation(cleanParams, x, z)
       if (y < minY) minY = y
       if (y > maxY) maxY = y
       col.push(y)
@@ -1115,6 +1192,50 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
     params.surfaceKind === 'topcast-driveway' || params.surfaceKind === 'concrete-swale' ? 1.0 : 0.25
   const convexCcw = normalizeConvexCcw(poly)
 
+  // Decompose concave polygons into exact CCW triangles via Three.js `ShapeUtils.triangulateShape`
+  const concaveTris: Array<{
+    ccw: Vec2[]
+    minX: number
+    maxX: number
+    minZ: number
+    maxZ: number
+  }> = []
+  if (!convexCcw) {
+    const dedup: Vec2[] = []
+    for (const pt of poly) {
+      const prev = dedup[dedup.length - 1]
+      if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 1e-6) {
+        dedup.push(pt)
+      }
+    }
+    if (dedup.length >= 2) {
+      const first = dedup[0]!
+      const last = dedup[dedup.length - 1]!
+      if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-6) {
+        dedup.pop()
+      }
+    }
+    if (dedup.length >= 3) {
+      const vecContour = dedup.map(([x, z]) => new Vector2(x, z))
+      const triIndices = ShapeUtils.triangulateShape(vecContour, [])
+      for (const tri of triIndices) {
+        const a = dedup[tri[0]!]
+        const b = dedup[tri[1]!]
+        const c = dedup[tri[2]!]
+        if (!a || !b || !c) continue
+        const triCcw = normalizeConvexCcw([a, b, c])
+        if (!triCcw) continue
+        concaveTris.push({
+          ccw: triCcw,
+          minX: Math.min(a[0], b[0], c[0]),
+          maxX: Math.max(a[0], b[0], c[0]),
+          minZ: Math.min(a[1], b[1], c[1]),
+          maxZ: Math.max(a[1], b[1], c[1]),
+        })
+      }
+    }
+  }
+
   const emitUpwardTri = (
     ax: number,
     ay: number,
@@ -1153,10 +1274,10 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
       const y11 = gridY[ix + 1]![iz + 1]!
 
       if (convexCcw) {
-        const in00 = pointInSimplePolygon2D(x0, z0, poly)
-        const in10 = pointInSimplePolygon2D(x1, z0, poly)
-        const in01 = pointInSimplePolygon2D(x0, z1, poly)
-        const in11 = pointInSimplePolygon2D(x1, z1, poly)
+        const in00 = pointInOrOnSimplePolygon2D(x0, z0, poly)
+        const in10 = pointInOrOnSimplePolygon2D(x1, z0, poly)
+        const in01 = pointInOrOnSimplePolygon2D(x0, z1, poly)
+        const in11 = pointInOrOnSimplePolygon2D(x1, z1, poly)
         if (in00 && in10 && in01 && in11) {
           emitUpwardTri(x0, y00, z0, x0, y01, z1, x1, y10, z0)
           emitUpwardTri(x1, y10, z0, x0, y01, z1, x1, y11, z1)
@@ -1172,7 +1293,29 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
             convexCcw,
           )
           if (clipped.length >= 3) {
-            const verts = clipped.map(([vx, vz]) => [vx, sampleSiteGradeElevation(params, vx, vz), vz] as const)
+            const verts = clipped.map(([vx, vz]) => [vx, sampleSiteGradeElevation(cleanParams, vx, vz), vz] as const)
+            const v0 = verts[0]!
+            for (let k = 1; k < verts.length - 1; k++) {
+              const va = verts[k]!
+              const vb = verts[k + 1]!
+              emitUpwardTri(v0[0], v0[1], v0[2], va[0], va[1], va[2], vb[0], vb[1], vb[2])
+            }
+          }
+        }
+      } else if (concaveTris.length > 0) {
+        const cellQuad: readonly Vec2[] = [
+          [x0, z0],
+          [x1, z0],
+          [x1, z1],
+          [x0, z1],
+        ]
+        for (const tri of concaveTris) {
+          if (x1 <= tri.minX + 1e-6 || x0 >= tri.maxX - 1e-6 || z1 <= tri.minZ + 1e-6 || z0 >= tri.maxZ - 1e-6) {
+            continue
+          }
+          const clipped = clipPolyAgainstConvexCcw(cellQuad, tri.ccw)
+          if (clipped.length >= 3) {
+            const verts = clipped.map(([vx, vz]) => [vx, sampleSiteGradeElevation(cleanParams, vx, vz), vz] as const)
             const v0 = verts[0]!
             for (let k = 1; k < verts.length - 1; k++) {
               const va = verts[k]!
@@ -1184,7 +1327,7 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
       } else {
         const cx = (x0 + x1) / 2
         const cz = (z0 + z1) / 2
-        if (!pointInSimplePolygon2D(cx, cz, poly)) continue
+        if (!pointInOrOnSimplePolygon2D(cx, cz, poly)) continue
         emitUpwardTri(x0, y00, z0, x0, y01, z1, x1, y10, z0)
         emitUpwardTri(x1, y10, z0, x0, y01, z1, x1, y11, z1)
       }
@@ -1205,7 +1348,8 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
 
   // Watertight architectural earth-cut side skirt around the polygon perimeter down to baseDatumY
   if (params.includeSkirt !== false) {
-    const baseY = safeNum(params.baseDatumY, Math.min(-0.6, minY - 0.5))
+    const safeMinY = Number.isFinite(minY) ? minY : 0
+    const baseY = safeNum(params.baseDatumY, Math.min(-0.6, safeMinY - 0.5), -1e4, 1e4)
     const skirtPos: number[] = []
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i]!
@@ -1219,8 +1363,8 @@ export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
         const z0 = a[1] + (b[1] - a[1]) * t0
         const x1 = a[0] + (b[0] - a[0]) * t1
         const z1 = a[1] + (b[1] - a[1]) * t1
-        const y0 = Math.max(baseY, sampleSiteGradeElevation(params, x0, z0))
-        const y1 = Math.max(baseY, sampleSiteGradeElevation(params, x1, z1))
+        const y0 = Math.max(baseY, sampleSiteGradeElevation(cleanParams, x0, z0))
+        const y1 = Math.max(baseY, sampleSiteGradeElevation(cleanParams, x1, z1))
         skirtPos.push(x0, y0, z0, x0, baseY, z0, x1, y1, z1)
         skirtPos.push(x1, y1, z1, x0, baseY, z0, x1, baseY, z1)
       }

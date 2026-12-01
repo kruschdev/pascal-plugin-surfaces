@@ -70,9 +70,11 @@ export type SurfaceWallAnalysis = {
   /** Exact wall-local opening cutouts for 3D punched surface geometry. */
   readonly openings: readonly WallOpeningCutout[]
   /** Nearest room on the positive-normal interior side (if any). */
+  readonly leftRoomId: string | null
   readonly leftRoomName: string | null
   readonly leftRoomKind: RoomKind
   /** Nearest room on the negative-normal interior side (if any). */
+  readonly rightRoomId: string | null
   readonly rightRoomName: string | null
   readonly rightRoomKind: RoomKind
 }
@@ -167,7 +169,7 @@ function pointInPoly2D(px: number, pz: number, poly: readonly Vec2[]): boolean {
   return inside
 }
 
-function analyzeRoofSegment(seg: CanonicalRoofSegment): SurfaceRoofPlaneAnalysis {
+function analyzeRoofSegment(seg: CanonicalRoofSegment, hostLevelId?: string | null): SurfaceRoofPlaneAnalysis {
   const widthFt = seg.effWidth * METERS_TO_FEET
   const depthFt = seg.effDepth * METERS_TO_FEET
   const flatAreaSqft =
@@ -226,7 +228,7 @@ function analyzeRoofSegment(seg: CanonicalRoofSegment): SurfaceRoofPlaneAnalysis
 
   return {
     id: seg.id,
-    levelId: seg.levelId,
+    levelId: hostLevelId !== undefined ? hostLevelId : seg.levelId,
     roofType: seg.roofType,
     cx: seg.cx,
     cz: seg.cz,
@@ -312,6 +314,18 @@ export function extractBuildingSurfaceAnatomy(
   targetLevelId?: string | null,
 ): BuildingSurfaceAnatomy {
   const anatomy = compileBuildingAnatomy(nodes)
+  // Pre-collect roof segment IDs adopted onto any walled level across the building BEFORE filtering
+  // `levelIds` to `targetLevelId`, so calling `extractBuildingSurfaceAnatomy(nodes, 'lvlRoof')` on a
+  // wall-less roof level never emits duplicate un-adopted roof planes already owned by a walled story.
+  const adoptedRoofOwnerBySegId = new Map<string, string>()
+  for (const bldgLvlId of anatomy.levelIds) {
+    for (const seg of anatomy.getRoofShell(bldgLvlId).segments) {
+      if (seg.adoptedFromWallLessLevel) {
+        adoptedRoofOwnerBySegId.set(seg.id, bldgLvlId)
+      }
+    }
+  }
+
   const levelIds =
     targetLevelId !== undefined && targetLevelId !== null
       ? [targetLevelId]
@@ -487,8 +501,10 @@ export function extractBuildingSurfaceAnatomy(
         windowCount,
         openingPerimeterLf,
         openings,
+        leftRoomId: leftRoom?.id ?? null,
         leftRoomName: leftRoom?.name ?? null,
         leftRoomKind: leftRoom?.roomKind ?? 'other',
+        rightRoomId: rightRoom?.id ?? null,
         rightRoomName: rightRoom?.name ?? null,
         rightRoomKind: rightRoom?.roomKind ?? 'other',
       })
@@ -505,12 +521,24 @@ export function extractBuildingSurfaceAnatomy(
       })
     }
 
-    // Roof shell on this level
+    // Roof shell on this level (`anatomy.getRoofShell(lvlId)` adopts roofs from wall-less roof levels onto `lvlId`)
     const roofShell = anatomy.getRoofShell(lvlId)
     for (const seg of roofShell.segments) {
-      if (seenRoofIds.has(seg.id)) continue
+      const adoptedOwner = adoptedRoofOwnerBySegId.get(seg.id)
+      if (adoptedOwner !== undefined && adoptedOwner !== lvlId) {
+        continue
+      }
+      if (seenRoofIds.has(seg.id)) {
+        if (seg.adoptedFromWallLessLevel) {
+          const prevIdx = roofPlanes.findIndex((rp) => rp.id === seg.id)
+          if (prevIdx >= 0) {
+            roofPlanes[prevIdx] = analyzeRoofSegment(seg, lvlId)
+          }
+        }
+        continue
+      }
       seenRoofIds.add(seg.id)
-      roofPlanes.push(analyzeRoofSegment(seg))
+      roofPlanes.push(analyzeRoofSegment(seg, lvlId))
     }
 
     // Fallback for standalone childless `type === 'roof'` nodes with direct dimensions

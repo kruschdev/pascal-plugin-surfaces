@@ -54,6 +54,11 @@ function finiteOr(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback
 }
 
+function safeCoord(v: unknown, fallback = 0): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback
+  return Math.max(-1e4, Math.min(1e4, n))
+}
+
 function smoothstep01(t: number): number {
   const c = Math.max(0, Math.min(1, t))
   return c * c * (3 - 2 * c)
@@ -62,14 +67,56 @@ function smoothstep01(t: number): number {
 export function pointInSimplePolygon2D(x: number, z: number, poly: readonly Vec2[]): boolean {
   let inside = false
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = finiteOr(poly[i]?.[0], 0)
-    const zi = finiteOr(poly[i]?.[1], 0)
-    const xj = finiteOr(poly[j]?.[0], 0)
-    const zj = finiteOr(poly[j]?.[1], 0)
+    const xi = safeCoord(poly[i]?.[0], 0)
+    const zi = safeCoord(poly[i]?.[1], 0)
+    const xj = safeCoord(poly[j]?.[0], 0)
+    const zj = safeCoord(poly[j]?.[1], 0)
     const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi
     if (intersect) inside = !inside
   }
   return inside
+}
+
+function pointOnSegment2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  eps: number,
+): boolean {
+  const dx = bx - ax
+  const dz = bz - az
+  const lenSq = dx * dx + dz * dz
+  if (lenSq <= eps * eps) {
+    return Math.hypot(px - ax, pz - az) <= eps
+  }
+  const t = ((px - ax) * dx + (pz - az) * dz) / lenSq
+  if (t < -eps || t > 1 + eps) return false
+  const clampedT = Math.max(0, Math.min(1, t))
+  const projX = ax + clampedT * dx
+  const projZ = az + clampedT * dz
+  return Math.hypot(px - projX, pz - projZ) <= eps
+}
+
+export function pointInOrOnSimplePolygon2D(
+  x: number,
+  z: number,
+  poly: readonly Vec2[],
+  eps = 1e-6,
+): boolean {
+  if (!Array.isArray(poly) || poly.length < 3) return false
+  const sx = safeCoord(x, 0)
+  const sz = safeCoord(z, 0)
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = safeCoord(poly[i]?.[0], 0)
+    const zi = safeCoord(poly[i]?.[1], 0)
+    const xj = safeCoord(poly[j]?.[0], 0)
+    const zj = safeCoord(poly[j]?.[1], 0)
+    if (pointOnSegment2D(sx, sz, xi, zi, xj, zj, eps)) return true
+  }
+  return pointInSimplePolygon2D(sx, sz, poly)
 }
 
 /**
@@ -214,8 +261,8 @@ export function sampleWallGradeProfile(
  * and installed surface cost for a `surfaces:site-grade` node.
  */
 export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
-  const poly = spec.polygon
-  if (!Array.isArray(poly) || poly.length < 3) {
+  const rawPoly = spec.polygon
+  if (!Array.isArray(rawPoly) || rawPoly.length < 3) {
     return {
       planAreaSqft: 0,
       slopedAreaSqft: 0,
@@ -229,12 +276,15 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
     }
   }
 
-  const planAreaSqm = Math.max(0, polygonArea2D(poly))
+  const poly: Vec2[] = rawPoly.map((p) => [safeCoord(p?.[0], 0), safeCoord(p?.[1], 0)])
+  const cleanSpec: SiteGradeSpec = { ...spec, polygon: poly }
+  const rawAreaSqm = polygonArea2D(poly)
+  const planAreaSqm = Number.isFinite(rawAreaSqm) ? Math.max(0, rawAreaSqm) : 0
   const planAreaSqft = round2(planAreaSqm * SQM_TO_SQFT)
-  const minX = Math.min(...poly.map((p) => finiteOr(p[0], 0)))
-  const maxX = Math.max(...poly.map((p) => finiteOr(p[0], 0)))
-  const minZ = Math.min(...poly.map((p) => finiteOr(p[1], 0)))
-  const maxZ = Math.max(...poly.map((p) => finiteOr(p[1], 0)))
+  const minX = Math.min(...poly.map((p) => p[0]))
+  const maxX = Math.max(...poly.map((p) => p[0]))
+  const minZ = Math.min(...poly.map((p) => p[1]))
+  const maxZ = Math.max(...poly.map((p) => p[1]))
   const spanX = Math.max(0.25, maxX - minX)
   const spanZ = Math.max(0.25, maxZ - minZ)
 
@@ -249,19 +299,19 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   let sumSlopeFactor = 0
   let sumDepthM = 0
   let samples = 0
-  const baseDatumY = finiteOr(spec.baseDatumY, -1.0)
+  const baseDatumY = safeCoord(spec.baseDatumY, -1.0)
 
   for (let ix = 0; ix <= nx; ix++) {
     for (let iz = 0; iz <= nz; iz++) {
       const x = minX + ix * stepX
       const z = minZ + iz * stepZ
-      if (!pointInSimplePolygon2D(x, z, poly)) continue
-      const y = sampleSiteGradeElevation(spec, x, z)
+      if (!pointInOrOnSimplePolygon2D(x, z, poly)) continue
+      const y = sampleSiteGradeElevation(cleanSpec, x, z)
       if (y < minY) minY = y
       if (y > maxY) maxY = y
 
-      const yDx = sampleSiteGradeElevation(spec, x + 0.5, z)
-      const yDz = sampleSiteGradeElevation(spec, x, z + 0.5)
+      const yDx = sampleSiteGradeElevation(cleanSpec, x + 0.5, z)
+      const yDz = sampleSiteGradeElevation(cleanSpec, x, z + 0.5)
       const gx = (yDx - y) / 0.5
       const gz = (yDz - y) / 0.5
       const grad = Math.hypot(gx, gz)
@@ -271,18 +321,23 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
       samples += 1
     }
   }
+  for (const [vx, vz] of poly) {
+    const vy = sampleSiteGradeElevation(cleanSpec, vx, vz)
+    if (vy < minY) minY = vy
+    if (vy > maxY) maxY = vy
+  }
   if (samples === 0) {
     let cx = 0
     let cz = 0
     for (const p of poly) {
-      cx += finiteOr(p[0], 0)
-      cz += finiteOr(p[1], 0)
+      cx += p[0]
+      cz += p[1]
     }
     cx /= poly.length
     cz /= poly.length
-    const y = sampleSiteGradeElevation(spec, cx, cz)
-    minY = y
-    maxY = y
+    const y = sampleSiteGradeElevation(cleanSpec, cx, cz)
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
     sumSlopeFactor = 1
     sumDepthM = Math.max(0, y - baseDatumY)
     samples = 1
@@ -295,9 +350,22 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   const slopedAreaSqft = round2(planAreaSqft * avgSlopeFactor)
   const hasProfile = Array.isArray(spec.slopeProfile) && spec.slopeProfile.length >= 2
   const dirRad = (finiteOr(spec.slopeDirectionDeg, -90) * Math.PI) / 180
+  let projSpanM = 0
+  if (!hasProfile) {
+    let minProj = Infinity
+    let maxProj = -Infinity
+    const cosD = Math.cos(dirRad)
+    const sinD = Math.sin(dirRad)
+    for (const [vx, vz] of poly) {
+      const pr = vx * cosD + vz * sinD
+      if (pr < minProj) minProj = pr
+      if (pr > maxProj) maxProj = pr
+    }
+    if (Number.isFinite(maxProj - minProj)) projSpanM = maxProj - minProj
+  }
   const runM = hasProfile
     ? Math.max(0.5, spec.slopeAxis === 'x' ? spanX : spanZ)
-    : Math.max(0.5, Math.abs(spanX * Math.cos(dirRad)) + Math.abs(spanZ * Math.sin(dirRad)))
+    : Math.max(0.5, projSpanM > 0.25 ? projSpanM : Math.abs(spanX * Math.cos(dirRad)) + Math.abs(spanZ * Math.sin(dirRad)))
   const effectiveSlopePct = round2((verticalRiseM / runM) * 100)
   const maxLocalSlopePct = round2(maxLocalSlope * 100)
   const avgDepthM = samples > 0 ? sumDepthM / samples : 0

@@ -75,14 +75,14 @@ export type SurfacesMaterialPool = {
   readonly wrb: () => MeshStandardMaterial
   readonly sidingFor: (kind: SidingKind, colorHex?: string) => MeshStandardMaterial
   readonly stoneVeneerFor: (kind: StoneVeneerKind) => MeshStandardMaterial
-  readonly stoneSlabFor: (kind: StoneSlabKind) => MeshStandardMaterial
-  readonly flooringFor: (kind: FlooringKind) => MeshStandardMaterial
-  readonly tileFor: (kind: TileMaterialKind) => MeshStandardMaterial
-  readonly roofingFor: (kind: RoofingKind) => MeshStandardMaterial
+  readonly stoneSlabFor: (kind: StoneSlabKind, colorHex?: string) => MeshStandardMaterial
+  readonly flooringFor: (kind: FlooringKind, colorHex?: string) => MeshStandardMaterial
+  readonly tileFor: (kind: TileMaterialKind, colorHex?: string) => MeshStandardMaterial
+  readonly roofingFor: (kind: RoofingKind, colorHex?: string) => MeshStandardMaterial
   readonly panelingFor: (kind: WallPanelingKind) => MeshStandardMaterial
   readonly plasterFor: (kind: PlasterKind) => MeshStandardMaterial
-  readonly ceilingFor: (kind: CeilingSystemKind) => MeshStandardMaterial
-  readonly deckingFor: (kind: DeckingKind) => MeshStandardMaterial
+  readonly ceilingFor: (kind: CeilingSystemKind, colorHex?: string) => MeshStandardMaterial
+  readonly deckingFor: (kind: DeckingKind, colorHex?: string) => MeshStandardMaterial
   readonly siteGradeFor: (kind: SiteGradeSurfaceKind, colorHex?: string) => MeshStandardMaterial
   readonly earthCutSkirt: () => MeshStandardMaterial
   readonly metalFlashing: () => MeshStandardMaterial
@@ -638,104 +638,108 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
           return make({ color: '#8c8378', roughness: 0.82, pattern: 'stone-ledger', bumpScale: 0.034 })
       }
     },
-    stoneSlabFor(kind) {
+    stoneSlabFor(kind, colorHex) {
+      const override = colorHex?.trim()
       switch (kind) {
         case 'granite-polished':
-          return make({ color: '#4b5563', roughness: 0.14, metalness: 0.08, pattern: 'stucco-grain', bumpScale: 0.004 })
+          return make({ color: override || '#4b5563', roughness: 0.14, metalness: 0.08, pattern: 'stucco-grain', bumpScale: 0.004 })
         case 'granite-honed':
-          return make({ color: '#52525b', roughness: 0.42, metalness: 0.04, pattern: 'stucco-grain', bumpScale: 0.006 })
+          return make({ color: override || '#52525b', roughness: 0.42, metalness: 0.04, pattern: 'stucco-grain', bumpScale: 0.006 })
         case 'granite-leathered':
-          return make({ color: '#3f3f46', roughness: 0.56, metalness: 0.04, pattern: 'stucco-grain', bumpScale: 0.010 })
+          return make({ color: override || '#3f3f46', roughness: 0.56, metalness: 0.04, pattern: 'stucco-grain', bumpScale: 0.010 })
         case 'marble-carrara-polished':
-          return make({ color: '#eceef0', roughness: 0.12, metalness: 0.06, pattern: 'marble-vein', bumpScale: 0.003 })
+          return make({ color: override || '#eceef0', roughness: 0.12, metalness: 0.06, pattern: 'marble-vein', bumpScale: 0.003 })
         case 'marble-calacatta-honed':
-          return make({ color: '#f5f2ea', roughness: 0.34, metalness: 0.04, pattern: 'marble-vein', bumpScale: 0.004 })
+          return make({ color: override || '#f5f2ea', roughness: 0.34, metalness: 0.04, pattern: 'marble-vein', bumpScale: 0.004 })
         case 'marble-emperador':
-          return make({ color: '#5c4638', roughness: 0.14, metalness: 0.06, pattern: 'marble-vein', bumpScale: 0.004 })
+          return make({ color: override || '#5c4638', roughness: 0.14, metalness: 0.06, pattern: 'marble-vein', bumpScale: 0.004 })
         case 'quartz-engineered':
-          return make({ color: '#f3f4f6', roughness: 0.16, metalness: 0.04, pattern: 'marble-vein', bumpScale: 0.003 })
+          return make({ color: override || '#f3f4f6', roughness: 0.16, metalness: 0.04, pattern: 'marble-vein', bumpScale: 0.003 })
         case 'quartzite-natural':
-          return make({ color: '#e7dfd3', roughness: 0.18, metalness: 0.05, pattern: 'marble-vein', bumpScale: 0.004 })
+          return make({ color: override || '#e7dfd3', roughness: 0.18, metalness: 0.05, pattern: 'marble-vein', bumpScale: 0.004 })
         case 'soapstone':
-          return make({ color: '#3b4046', roughness: 0.52, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.005 })
+          return make({ color: override || '#3b4046', roughness: 0.52, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.005 })
         case 'butcher-block':
-          return make({ color: '#9a6539', roughness: 0.46, pattern: 'wood-plank', bumpScale: 0.008 })
+          return make({ color: override || '#9a6539', roughness: 0.46, pattern: 'wood-plank', bumpScale: 0.008 })
         case 'concrete-architectural':
-          return make({ color: '#9ca3af', roughness: 0.48, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.008 })
+          return make({ color: override || '#9ca3af', roughness: 0.48, metalness: 0.02, pattern: 'plaster-mottle', bumpScale: 0.008 })
         case 'porcelain-slab-sintered':
-          return make({ color: '#e5e7eb', roughness: 0.22, metalness: 0.05, pattern: 'marble-vein', bumpScale: 0.003 })
+          return make({ color: override || '#e5e7eb', roughness: 0.22, metalness: 0.05, pattern: 'marble-vein', bumpScale: 0.003 })
         default:
-          return make({ color: '#4b5563', roughness: 0.14, metalness: 0.08, pattern: 'stucco-grain', bumpScale: 0.004 })
+          return make({ color: override || '#4b5563', roughness: 0.14, metalness: 0.08, pattern: 'stucco-grain', bumpScale: 0.004 })
       }
     },
-    flooringFor(kind) {
+    flooringFor(kind, colorHex) {
+      const override = colorHex?.trim()
       switch (kind) {
         case 'solid-hardwood':
-          return make({ color: '#a97442', roughness: 0.45, pattern: 'wood-plank', bumpScale: 0.012 })
+          return make({ color: override || '#a97442', roughness: 0.45, pattern: 'wood-plank', bumpScale: 0.012 })
         case 'engineered-hardwood':
-          return make({ color: '#bc8a58', roughness: 0.48, pattern: 'wood-plank', bumpScale: 0.012 })
+          return make({ color: override || '#bc8a58', roughness: 0.48, pattern: 'wood-plank', bumpScale: 0.012 })
         case 'lvp-click-lock':
-          return make({ color: '#9c7c5c', roughness: 0.50, pattern: 'wood-plank', bumpScale: 0.010 })
+          return make({ color: override || '#9c7c5c', roughness: 0.50, pattern: 'wood-plank', bumpScale: 0.010 })
         case 'laminate':
-          return make({ color: '#b38b61', roughness: 0.46, pattern: 'wood-plank', bumpScale: 0.010 })
+          return make({ color: override || '#b38b61', roughness: 0.46, pattern: 'wood-plank', bumpScale: 0.010 })
         case 'carpet':
-          return make({ color: '#cfc7bc', roughness: 0.96, pattern: 'stucco-grain', bumpScale: 0.014 })
+          return make({ color: override || '#cfc7bc', roughness: 0.96, pattern: 'stucco-grain', bumpScale: 0.014 })
         case 'natural-stone-floor':
-          return make({ color: '#ded5c5', roughness: 0.32, metalness: 0.04, pattern: 'tile-grid', bumpScale: 0.014 })
+          return make({ color: override || '#ded5c5', roughness: 0.32, metalness: 0.04, pattern: 'tile-grid', bumpScale: 0.014 })
         case 'polished-concrete':
-          return make({ color: '#94a3b8', roughness: 0.24, metalness: 0.05, pattern: 'plaster-mottle', bumpScale: 0.006 })
+          return make({ color: override || '#94a3b8', roughness: 0.24, metalness: 0.05, pattern: 'plaster-mottle', bumpScale: 0.006 })
         case 'epoxy-garage-floor':
-          return make({ color: '#64748b', roughness: 0.16, metalness: 0.06, pattern: 'stucco-grain', bumpScale: 0.004 })
+          return make({ color: override || '#64748b', roughness: 0.16, metalness: 0.06, pattern: 'stucco-grain', bumpScale: 0.004 })
         case 'cork':
-          return make({ color: '#b6895b', roughness: 0.72, pattern: 'stucco-grain', bumpScale: 0.012 })
+          return make({ color: override || '#b6895b', roughness: 0.72, pattern: 'stucco-grain', bumpScale: 0.012 })
         case 'bamboo':
-          return make({ color: '#c69c65', roughness: 0.44, pattern: 'wood-plank', bumpScale: 0.010 })
+          return make({ color: override || '#c69c65', roughness: 0.44, pattern: 'wood-plank', bumpScale: 0.010 })
         default:
-          return make({ color: '#9c7c5c', roughness: 0.50, pattern: 'wood-plank', bumpScale: 0.010 })
+          return make({ color: override || '#9c7c5c', roughness: 0.50, pattern: 'wood-plank', bumpScale: 0.010 })
       }
     },
-    tileFor(kind) {
+    tileFor(kind, colorHex) {
+      const override = colorHex?.trim()
       switch (kind) {
         case 'ceramic':
-          return make({ color: '#f1f5f9', roughness: 0.28, metalness: 0.04, pattern: 'tile-grid', bumpScale: 0.014 })
+          return make({ color: override || '#f1f5f9', roughness: 0.28, metalness: 0.04, pattern: 'tile-grid', bumpScale: 0.014 })
         case 'marble-tile':
-          return make({ color: '#eef0f2', roughness: 0.16, metalness: 0.06, pattern: 'tile-grid', bumpScale: 0.012 })
+          return make({ color: override || '#eef0f2', roughness: 0.16, metalness: 0.06, pattern: 'tile-grid', bumpScale: 0.012 })
         case 'granite-tile':
-          return make({ color: '#475569', roughness: 0.15, metalness: 0.08, pattern: 'tile-grid', bumpScale: 0.012 })
+          return make({ color: override || '#475569', roughness: 0.15, metalness: 0.08, pattern: 'tile-grid', bumpScale: 0.012 })
         case 'travertine':
-          return make({ color: '#d8c9b0', roughness: 0.44, pattern: 'tile-grid', bumpScale: 0.016 })
+          return make({ color: override || '#d8c9b0', roughness: 0.44, pattern: 'tile-grid', bumpScale: 0.016 })
         case 'slate':
-          return make({ color: '#475569', roughness: 0.68, metalness: 0.02, pattern: 'tile-grid', bumpScale: 0.020 })
+          return make({ color: override || '#475569', roughness: 0.68, metalness: 0.02, pattern: 'tile-grid', bumpScale: 0.020 })
         case 'glass-mosaic':
-          return make({ color: '#67e8f9', roughness: 0.10, metalness: 0.12, pattern: 'tile-grid', bumpScale: 0.014 })
+          return make({ color: override || '#67e8f9', roughness: 0.10, metalness: 0.12, pattern: 'tile-grid', bumpScale: 0.014 })
         case 'zellige':
-          return make({ color: '#e2e8f0', roughness: 0.22, metalness: 0.05, pattern: 'tile-grid', bumpScale: 0.016 })
+          return make({ color: override || '#e2e8f0', roughness: 0.22, metalness: 0.05, pattern: 'tile-grid', bumpScale: 0.016 })
         case 'terrazzo':
-          return make({ color: '#d4d4d8', roughness: 0.26, metalness: 0.03, pattern: 'stucco-grain', bumpScale: 0.008 })
+          return make({ color: override || '#d4d4d8', roughness: 0.26, metalness: 0.03, pattern: 'stucco-grain', bumpScale: 0.008 })
         default:
-          return make({ color: '#d6d3d1', roughness: 0.30, metalness: 0.05, pattern: 'tile-grid', bumpScale: 0.014 })
+          return make({ color: override || '#d6d3d1', roughness: 0.30, metalness: 0.05, pattern: 'tile-grid', bumpScale: 0.014 })
       }
     },
-    roofingFor(kind) {
+    roofingFor(kind, colorHex) {
+      const override = colorHex?.trim()
       switch (kind) {
         case 'standing-seam-metal':
-          return make({ color: '#334155', roughness: 0.34, metalness: 0.75, pattern: 'standing-seam', bumpScale: 0.026 })
+          return make({ color: override || '#334155', roughness: 0.34, metalness: 0.75, pattern: 'standing-seam', bumpScale: 0.026 })
         case 'corrugated-metal':
-          return make({ color: '#64748b', roughness: 0.38, metalness: 0.72, pattern: 'standing-seam', bumpScale: 0.022 })
+          return make({ color: override || '#64748b', roughness: 0.38, metalness: 0.72, pattern: 'standing-seam', bumpScale: 0.022 })
         case 'clay-tile':
-          return make({ color: '#b45334', roughness: 0.74, pattern: 'clay-barrel', bumpScale: 0.032 })
+          return make({ color: override || '#b45334', roughness: 0.74, pattern: 'clay-barrel', bumpScale: 0.032 })
         case 'concrete-tile':
-          return make({ color: '#78716c', roughness: 0.80, pattern: 'clay-barrel', bumpScale: 0.028 })
+          return make({ color: override || '#78716c', roughness: 0.80, pattern: 'clay-barrel', bumpScale: 0.028 })
         case 'natural-slate':
-          return make({ color: '#374151', roughness: 0.62, metalness: 0.04, pattern: 'shingle-course', bumpScale: 0.024 })
+          return make({ color: override || '#374151', roughness: 0.62, metalness: 0.04, pattern: 'shingle-course', bumpScale: 0.024 })
         case 'tpo-flat-membrane':
-          return make({ color: '#e2e8f0', roughness: 0.60 })
+          return make({ color: override || '#e2e8f0', roughness: 0.60 })
         case 'epdm-flat-membrane':
-          return make({ color: '#1f2937', roughness: 0.78 })
+          return make({ color: override || '#1f2937', roughness: 0.78 })
         case 'cedar-shake':
-          return make({ color: '#8d5b34', roughness: 0.86, pattern: 'shingle-course', bumpScale: 0.026 })
+          return make({ color: override || '#8d5b34', roughness: 0.86, pattern: 'shingle-course', bumpScale: 0.026 })
         default:
-          return make({ color: '#3f444c', roughness: 0.80, pattern: 'shingle-course', bumpScale: 0.022 })
+          return make({ color: override || '#3f444c', roughness: 0.80, pattern: 'shingle-course', bumpScale: 0.022 })
       }
     },
     panelingFor(kind) {
@@ -768,36 +772,38 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
           return make({ color: '#e7e2d9', roughness: 0.24, metalness: 0.04, pattern: 'plaster-mottle', bumpScale: 0.010 })
       }
     },
-    ceilingFor(kind) {
+    ceilingFor(kind, colorHex) {
+      const override = colorHex?.trim()
       switch (kind) {
         case 'tg-cedar-plank':
-          return make({ color: '#b47442', roughness: 0.62, pattern: 'wood-plank', bumpScale: 0.014 })
+          return make({ color: override || '#b47442', roughness: 0.62, pattern: 'wood-plank', bumpScale: 0.014 })
         case 'tg-pine-plank':
-          return make({ color: '#d8b482', roughness: 0.66, pattern: 'wood-plank', bumpScale: 0.014 })
+          return make({ color: override || '#d8b482', roughness: 0.66, pattern: 'wood-plank', bumpScale: 0.014 })
         case 'pressed-tin-tile':
-          return make({ color: '#cbd5e1', roughness: 0.26, metalness: 0.85, pattern: 'act-grid', bumpScale: 0.022 })
+          return make({ color: override || '#cbd5e1', roughness: 0.26, metalness: 0.85, pattern: 'act-grid', bumpScale: 0.022 })
         case 'exposed-painted-deck':
-          return make({ color: '#1e293b', roughness: 0.90 })
+          return make({ color: override || '#1e293b', roughness: 0.90 })
         default:
-          return make({ color: '#f1f5f9', roughness: 0.88, pattern: 'act-grid', bumpScale: 0.018 })
+          return make({ color: override || '#f1f5f9', roughness: 0.88, pattern: 'act-grid', bumpScale: 0.018 })
       }
     },
-    deckingFor(kind) {
+    deckingFor(kind, colorHex) {
+      const override = colorHex?.trim()
       switch (kind) {
         case 'pressure-treated-pine':
-          return make({ color: '#9c7a4c', roughness: 0.76, pattern: 'deck-plank', bumpScale: 0.022 })
+          return make({ color: override || '#9c7a4c', roughness: 0.76, pattern: 'deck-plank', bumpScale: 0.022 })
         case 'western-red-cedar-deck':
-          return make({ color: '#a56338', roughness: 0.72, pattern: 'deck-plank', bumpScale: 0.022 })
+          return make({ color: override || '#a56338', roughness: 0.72, pattern: 'deck-plank', bumpScale: 0.022 })
         case 'ipe-hardwood-deck':
-          return make({ color: '#5c3a21', roughness: 0.52, pattern: 'deck-plank', bumpScale: 0.020 })
+          return make({ color: override || '#5c3a21', roughness: 0.52, pattern: 'deck-plank', bumpScale: 0.020 })
         case 'porcelain-exterior-paver':
-          return make({ color: '#94a3b8', roughness: 0.62, metalness: 0.02, pattern: 'tile-grid', bumpScale: 0.018 })
+          return make({ color: override || '#94a3b8', roughness: 0.62, metalness: 0.02, pattern: 'tile-grid', bumpScale: 0.018 })
         case 'concrete-paver-patio':
-          return make({ color: '#a8a29e', roughness: 0.82, pattern: 'tile-grid', bumpScale: 0.022 })
+          return make({ color: override || '#a8a29e', roughness: 0.82, pattern: 'tile-grid', bumpScale: 0.022 })
         case 'waterproof-deck-membrane':
-          return make({ color: '#cbd5e1', roughness: 0.56, pattern: 'stucco-grain', bumpScale: 0.008 })
+          return make({ color: override || '#cbd5e1', roughness: 0.56, pattern: 'stucco-grain', bumpScale: 0.008 })
         default:
-          return make({ color: '#7c5c43', roughness: 0.64, pattern: 'deck-plank', bumpScale: 0.022 })
+          return make({ color: override || '#7c5c43', roughness: 0.64, pattern: 'deck-plank', bumpScale: 0.022 })
       }
     },
     siteGradeFor(kind, colorHex) {

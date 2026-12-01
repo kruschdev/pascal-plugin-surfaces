@@ -319,13 +319,20 @@ export function evaluateSurfaceJob(params: {
     typeof ctx.laborRateUsd === 'number' && Number.isFinite(ctx.laborRateUsd)
       ? Math.max(0, ctx.laborRateUsd)
       : 65
-  const baseWastePct = override?.wastePct ?? recipe.defaultWastePct
+  const baseWastePct =
+    typeof override?.wastePct === 'number' && Number.isFinite(override.wastePct)
+      ? override.wastePct
+      : recipe.defaultWastePct
   const patchByRule = new Map<string, MaterialRulePatch>()
-  for (const patch of override?.rulePatches ?? []) {
-    patchByRule.set(patch.ruleId, patch)
+  const rawPatches = Array.isArray(override?.rulePatches) ? override.rulePatches : []
+  for (const patch of rawPatches) {
+    if (patch && typeof patch.ruleId === 'string') {
+      patchByRule.set(patch.ruleId, patch)
+    }
   }
 
-  const allRules: readonly MaterialRule[] = [...recipe.rules, ...(override?.extraRules ?? [])]
+  const rawExtra = Array.isArray(override?.extraRules) ? override.extraRules : []
+  const allRules: readonly MaterialRule[] = [...recipe.rules, ...rawExtra]
   const evaluatedQty = new Map<string, number>()
   const lines: EvaluatedMaterialLine[] = []
 

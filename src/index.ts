@@ -2,7 +2,7 @@
  * Main browser entry (`@kruschdev/pascal-plugin-surfaces`).
  *
  * Exports the full Pascal Plugin API v1 surface:
- * - `surfacesPlugin`: Core `Plugin` manifest (`apiVersion: 1`, 5 `surfaces:*` node kinds + InspectorExtension)
+ * - `surfacesPlugin`: Core `Plugin` manifest (`apiVersion: 1`, 6 `surfaces:*` node kinds + InspectorExtension)
  * - `surfacesHostPanel`: Left-rail `EditorHostPanel`
  * - `surfacesScheduleView`: Full-pane `EditorHostView`
  * - `surfacesChatExtension`: `PluginChatExtension` (`/` actions + lazy tool result cards)

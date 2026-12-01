@@ -68,11 +68,19 @@ export const SurfacesCounterSlabNode = BaseNode.extend({
   hasSupportBrackets: z.boolean().default(true),
   sealed: z.boolean().default(true),
   includeBacksplash: z.boolean().default(true),
+  colorHex: z.string().optional(),
   customRecipeId: z.string().optional(),
   recipeOverride: z.record(z.string(), z.unknown()).optional(),
 })
 
 export type SurfacesCounterSlabNode = z.infer<typeof SurfacesCounterSlabNode>
+
+function resolveCounterSlabColorHex(node: SurfacesCounterSlabNode): string | undefined {
+  if (typeof node.colorHex === 'string' && node.colorHex.trim()) return node.colorHex.trim()
+  const meta = node.metadata as Record<string, unknown> | undefined
+  const mColor = meta?.colorHex
+  return typeof mColor === 'string' && mColor.trim() ? mColor.trim() : undefined
+}
 
 export function getSurfacesCounterSlabPorts(node: SurfacesCounterSlabNode): NodePort[] {
   const [x, y, zPos] = node.position
@@ -93,9 +101,11 @@ export function buildSurfacesCounterSlabGeometry(
     thicknessCm: node.thicknessCm,
     slabKind: node.slabKind as StoneSlabKind,
     edgeProfile: node.edgeProfile as CounterEdgeProfile,
-    includeBacksplash: node.includeBacksplash,
+    cutoutCount: node.cutoutCount,
+    includeBacksplash: node.includeBacksplash && node.application !== 'full-backsplash',
     overhangIn: node.overhangIn,
     hasSupportBrackets: node.hasSupportBrackets,
+    colorHex: resolveCounterSlabColorHex(node),
   })
   // Pascal's ParametricNodeRenderer applies `node.position` and `node.rotation` on the host group;
   // geometry builders must emit local-space children so transforms are never double-applied.
@@ -170,14 +180,17 @@ export const surfacesCounterSlabRenderDefinition: NodeDefinition<typeof Surfaces
   geometry: buildSurfacesCounterSlabGeometry,
   geometryKey: (n) =>
     JSON.stringify([
+      n.application,
       n.lengthM,
       n.depthM,
       n.thicknessCm,
       n.slabKind,
       n.edgeProfile,
+      n.cutoutCount,
       n.includeBacksplash,
       n.overhangIn,
       n.hasSupportBrackets,
+      resolveCounterSlabColorHex(n),
     ]),
   ports: getSurfacesCounterSlabPorts,
   floorplan: buildSurfacesCounterSlabFloorplan,

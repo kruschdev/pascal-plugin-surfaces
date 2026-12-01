@@ -14,6 +14,8 @@
 | `SRF-ASTM-C635-ACT-CLEARANCE` | ASTM C635 / IRC R305.1 | Warning | Suspended ACT drop ceilings (2x2 / 2x4) require 4"-6" plenum clearance and warn when installed in rooms under 8 ft height. |
 | `SRF-IECC-WALL-R` / `SRF-IECC-ATTIC-R` | IECC Table R402.1.3 | Error | Wall cavity and attic R-values must meet active climate zone minimums (`1A` through `7`). |
 | `SRF-DOUBLE-VAPOR-BARRIER` | IRC R702.7 | Error | Prohibits interior 6-mil poly paired with exterior low-perm ZIP-R or closed-cell spray foam. |
+| `SRF-IRC-R702-7-WARM-POLY` | IRC R702.7 | Error | Prohibits interior Class I 6-mil polyethylene vapor barriers in warm Climate Zones `1A` through `3C`. |
+| `SRF-IRC-R702-7-VAPOR-RETARDER` | IRC R702.7 | Warning | Warns when cold Climate Zones (`4C` through `7`) omit an interior Class I/II vapor retarder without closed-cell foam or continuous exterior insulated sheathing. |
 | `SRF-IRC-R602-10-SHEATHING` | IRC R602.10 / R703 | Error | Exterior siding and stone veneer require structural wall sheathing. |
 | `SRF-IRC-R703-2-WRB` | IRC R703.2 | Error | Exterior cladding requires a Water-Resistive Barrier (Tyvek, ZIP, or Grade D). |
 | `SRF-IRC-R703-1-SIDING-CLEARANCE` | IRC R703.1 | Error | Wood and fiber-cement siding require at least 6" clearance to grade. |
@@ -29,3 +31,5 @@
 | `SRF-IRC-R905-1-2-ICE-SHIELD` | IRC R905.1.2 | Error | IECC Climate Zones 5A through 7 require self-adhering ice and water shield along eaves/valleys. |
 | `SRF-IRC-R806-VENT-BALANCE` | IRC R806.2 | Error | Continuous ridge vents require balanced vented soffit intake (`hasSoffitIntake` and `includeSoffitFascia` enabled, 1:150 NFA 50/50 split). |
 | `SRF-IRC-R903-2-PIPE-BOOTS` | IRC R903.2 | Warning | Total roof pipe boot flashings must cover all `plumbing:pipe-run` vent stacks. |
+| `SRF-IRC-R401-3-NEGATIVE-DRAINAGE` / `SRF-IRC-R401-3-MIN-DRAINAGE-SLOPE` | IRC R401.3 | Error / Warning | Site grades must slope positively away from foundations (>= 5% unpaved soil, >= 2% impervious swale/driveway) unless routed to an approved swale. |
+| `SRF-IRC-R703-SLOPED-GRADE-CLEARANCE` | IRC R703.7.2.1 | Warning | Sloped exterior siding/veneer walls (`gradeProfile`) require >= 6" earth clearance (4" for stone veneer, brick veneer, or 3-coat stucco), exempting concrete retaining walls. |

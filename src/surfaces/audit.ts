@@ -10,7 +10,13 @@
 import { type DeclarativeRule, validateRuleTable } from '@kruschdev/pascal-mep-kernel/rules'
 import { isPowderOrHalfBathName } from './blueprint-resolver'
 import { extractBuildingSurfaceAnatomy } from './geometry'
-import { computeSiteGradeMetrics, type SiteGradeSpec } from './site-grade'
+import {
+  computeSiteGradeMetrics,
+  pointInOrOnSimplePolygon2D,
+  sampleSiteGradeElevation,
+  sampleWallGradeProfile,
+  type SiteGradeSpec,
+} from './site-grade'
 import {
   CLIMATE_ZONE_SPECS,
   type ClimateZone,
@@ -25,8 +31,11 @@ import {
   type SceneNodeLike,
   type SiteGradeSurfaceKind,
   type TileAreaKind,
+  type Vec2,
   WET_TILE_AREAS,
+  type WallGradeProfilePoint,
   riseOver12FromDeg,
+  round2,
 } from './tables'
 
 export type SurfaceAuditSeverity = 'error' | 'warning' | 'info'
@@ -100,14 +109,21 @@ export const SURFACES_DECLARATIVE_RULES: readonly DeclarativeRule[] = [
 
 validateRuleTable(SURFACES_DECLARATIVE_RULES)
 
+const WARM_HUMID_DRY_ZONES: ReadonlySet<ClimateZone> = new Set(['1A', '2A', '2B', '3A', '3B', '3C'])
+
 export function auditSceneSurfaces(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: { readonly climateZone?: ClimateZone } = {},
 ): SurfaceAuditResult {
-  const all = Object.values(nodes).filter((n) => n.visible !== false)
-  const asmNode = all.find((n) => n.type === 'surfaces:assembly')
+  const allNodes = Object.values(nodes)
+  const all = allNodes.filter((n) => n.visible !== false)
+  const asmNode =
+    all.find((n) => n.type === 'surfaces:assembly') ??
+    allNodes.find((n) => n.type === 'surfaces:assembly')
+  const rawAsmZone = asmNode?.climateZone
   const climateZone: ClimateZone =
-    options.climateZone ?? ((asmNode?.climateZone as ClimateZone | undefined) ?? '4A')
+    options.climateZone ??
+    (typeof rawAsmZone === 'string' && rawAsmZone in CLIMATE_ZONE_SPECS ? (rawAsmZone as ClimateZone) : '4A')
   const zoneSpec = CLIMATE_ZONE_SPECS[climateZone]
   const anatomy = extractBuildingSurfaceAnatomy(nodes)
 
@@ -132,39 +148,51 @@ export function auditSceneSurfaces(
     return sp?.hasShower === true || sp?.hasTub === true || sp?.wetSurroundAreaKind === 'shower-surround' || sp?.wetSurroundAreaKind === 'tub-surround'
   }
 
-  // 1. Assembly-level IECC insulation & vapor barrier checks
-  for (const n of all) {
+  // 1. Assembly-level IECC insulation & IRC R702.7 vapor retarder checks
+  for (const n of allNodes) {
     if (n.type !== 'surfaces:assembly') continue
     const includeInsul = n.includeInsulation !== false
     if (includeInsul) {
-      const wallInsul = n.wallInsulationKind as InsulationKind | undefined
-      const atticInsul = n.atticInsulationKind as InsulationKind | undefined
-      const wallR = wallInsul ? INSULATION_R_VALUE[wallInsul] : 0
-      const atticR = atticInsul ? INSULATION_R_VALUE[atticInsul] : 0
-      const minWallR = anatomy.crossTrade.exteriorStudDepth === '2x4' ? 13 : zoneSpec.ieccWallR
-      if (wallInsul && wallR < minWallR) {
+      const nodeZone =
+        typeof n.climateZone === 'string' && n.climateZone in CLIMATE_ZONE_SPECS
+          ? (n.climateZone as ClimateZone)
+          : undefined
+      const asmZone: ClimateZone = options.climateZone ?? nodeZone ?? climateZone
+      const asmZoneSpec = CLIMATE_ZONE_SPECS[asmZone]
+      const wallInsul: InsulationKind =
+        typeof n.wallInsulationKind === 'string' && n.wallInsulationKind in INSULATION_R_VALUE
+          ? (n.wallInsulationKind as InsulationKind)
+          : 'fiberglass-batt-r21'
+      const atticInsul: InsulationKind =
+        typeof n.atticInsulationKind === 'string' && n.atticInsulationKind in INSULATION_R_VALUE
+          ? (n.atticInsulationKind as InsulationKind)
+          : 'blown-cellulose-r49'
+      const wallR = INSULATION_R_VALUE[wallInsul] ?? 0
+      const atticR = INSULATION_R_VALUE[atticInsul] ?? 0
+      const minWallR = anatomy.crossTrade.exteriorStudDepth === '2x4' ? 13 : asmZoneSpec.ieccWallR
+      if (wallR < minWallR) {
         push(
           'SRF-IECC-WALL-R',
           'error',
           'IECC Table R402.1.3',
-          `Wall insulation R-${wallR} below Zone ${climateZone} minimum (R-${minWallR})`,
-          `Upgrade wall cavity insulation or add continuous exterior rigid foam to meet IECC Zone ${climateZone}.`,
+          `Wall insulation R-${wallR} below Zone ${asmZone} minimum (R-${minWallR})`,
+          `Upgrade wall cavity insulation or add continuous exterior rigid foam to meet IECC Zone ${asmZone}.`,
           [n.id],
         )
       }
-      if (atticInsul && atticR < zoneSpec.ieccAtticR) {
+      if (atticR < asmZoneSpec.ieccAtticR) {
         push(
           'SRF-IECC-ATTIC-R',
           'error',
           'IECC Table R402.1.3',
-          `Attic insulation R-${atticR} below Zone ${climateZone} minimum (R-${zoneSpec.ieccAtticR})`,
-          `Increase blown-in attic insulation depth to at least R-${zoneSpec.ieccAtticR} for IECC Zone ${climateZone}.`,
+          `Attic insulation R-${atticR} below Zone ${asmZone} minimum (R-${asmZoneSpec.ieccAtticR})`,
+          `Increase blown-in attic insulation depth to at least R-${asmZoneSpec.ieccAtticR} for IECC Zone ${asmZone}.`,
           [n.id],
         )
       }
-      // Double vapor barrier rot trap check
-      const vaporBarrier = String(n.vaporBarrier ?? 'none')
-      const extSheathing = String(n.exteriorSheathing ?? '')
+      // IRC R702.7 vapor barrier / retarder checks
+      const vaporBarrier = String(n.vaporBarrier ?? 'kraft-faced')
+      const extSheathing = String(n.exteriorSheathing ?? 'osb-7/16')
       if (vaporBarrier === 'poly-6mil' && (extSheathing === 'zip-system-r-sheathing' || wallInsul === 'spray-foam-closed-cell')) {
         push(
           'SRF-DOUBLE-VAPOR-BARRIER',
@@ -174,9 +202,34 @@ export function auditSceneSurfaces(
           'Never combine interior 6-mil poly with exterior closed-cell spray foam or low-perm insulated sheathing; switch to smart vapor retarder or unfaced batts.',
           [n.id],
         )
+      } else if (vaporBarrier === 'poly-6mil' && WARM_HUMID_DRY_ZONES.has(asmZone)) {
+        push(
+          'SRF-IRC-R702-7-WARM-POLY',
+          'error',
+          'IRC R702.7',
+          `Class I 6-mil poly vapor barrier prohibited in warm Climate Zone ${asmZone}`,
+          `IRC R702.7 prohibits interior Class I polyethylene vapor barriers in Climate Zones 1A–3C due to inward solar vapor drive condensation; specify 'none' or a smart membrane.`,
+          [n.id],
+        )
+      } else if (
+        asmZoneSpec.vaporRetarderWarmSide &&
+        vaporBarrier === 'none' &&
+        wallInsul !== 'spray-foam-closed-cell' &&
+        extSheathing !== 'zip-system-r-sheathing'
+      ) {
+        push(
+          'SRF-IRC-R702-7-VAPOR-RETARDER',
+          'warning',
+          'IRC R702.7',
+          `Cold Climate Zone ${asmZone} wall assembly missing interior Class I/II vapor retarder`,
+          `Provide kraft-faced batts, smart vapor retarder membrane, or sufficient continuous exterior insulation for Climate Zone ${asmZone}.`,
+          [n.id],
+        )
       }
     }
   }
+
+  const flaggedClearanceWallIds = new Set<string>()
 
   // 2. Wall Finish checks (Drywall, Paint, Sheathing, Siding, Stone Veneer)
   for (const n of all) {
@@ -371,15 +424,16 @@ export function auditSceneSurfaces(
         )
       }
       if (domain === 'siding' && !isCastConcreteOrRetaining) {
-        const minClearance = n.sidingKind === 'brick-veneer' ? 4 : 6
+        const minClearance = n.sidingKind === 'brick-veneer' || n.sidingKind === 'stucco-3coat' ? 4 : 6
         if (clearanceIn < minClearance) {
+          flaggedClearanceWallIds.add(n.id)
           push(
             'SRF-IRC-R703-1-SIDING-CLEARANCE',
             'error',
-            minClearance === 4 ? 'IRC R703.8.2.1' : 'IRC R703.1',
+            minClearance === 4 ? 'IRC R703.7.2.1 / R703.8.2.1' : 'IRC R703.1',
             `Exterior siding grade clearance (${clearanceIn}") below ${minClearance}" minimum`,
             minClearance === 4
-              ? 'Maintain at least 4" clearance between anchored brick veneer and finished earth grade.'
+              ? 'Maintain at least 4" clearance between anchored brick veneer / stucco weep screed and finished earth grade.'
               : 'Maintain at least 6" clearance between wood/fiber-cement siding and finished grade.',
             [n.id],
           )
@@ -411,7 +465,8 @@ export function auditSceneSurfaces(
             [n.id],
           )
         }
-        if (clearanceIn < 4) {
+        if (n.isRetainingWall !== true && clearanceIn < 4) {
+          flaggedClearanceWallIds.add(n.id)
           push(
             'SRF-IRC-R703-8-VENEER-CLEARANCE',
             'error',
@@ -753,19 +808,162 @@ export function auditSceneSurfaces(
   }
 
   // 7. Exterior Wall Sloped Grade Profile clearance check (IRC R703.7.2.1)
+  const wallById = new Map(anatomy.walls.map((w) => [w.id, w]))
   for (const n of all) {
-    if (n.type !== 'surfaces:wall-finish' || n.side !== 'exterior') continue
+    if (n.type !== 'surfaces:wall-finish' || (n.side !== 'exterior' && n.side !== 'both')) continue
     if (!Array.isArray(n.gradeProfile) || n.gradeProfile.length < 2) continue
-    const clearanceIn = typeof n.gradeClearanceIn === 'number' ? n.gradeClearanceIn : 6
     const domain = String(n.jobDomain ?? 'siding')
-    const minIn = domain === 'stone-veneer' ? 4 : 6
-    if (clearanceIn < minIn && n.isRetainingWall !== true) {
+    if (domain !== 'siding' && domain !== 'stone-veneer') continue
+    const siding = String(n.sidingKind ?? 'fiber-cement-lap')
+    if (n.isRetainingWall === true || (domain === 'siding' && siding === 'architectural-concrete')) continue
+    if (flaggedClearanceWallIds.has(n.id)) continue
+
+    const validProfile = (n.gradeProfile as readonly WallGradeProfilePoint[]).filter(
+      (pt) => pt && Number.isFinite(pt.u) && Number.isFinite(pt.bottomYM),
+    )
+    if (validProfile.length < 2) continue
+
+    const clearanceIn = typeof n.gradeClearanceIn === 'number' ? n.gradeClearanceIn : 6
+    const minIn = domain === 'stone-veneer' || siding === 'brick-veneer' || siding === 'stucco-3coat' ? 4 : 6
+    const minClearanceM = minIn * 0.0254
+
+    const hostWall = typeof n.hostWallId === 'string' ? wallById.get(n.hostWallId) : undefined
+    const hasExplicitCoords =
+      Array.isArray(n.start) &&
+      Array.isArray(n.end) &&
+      typeof (n.start as readonly unknown[])[0] === 'number' &&
+      typeof (n.start as readonly unknown[])[1] === 'number' &&
+      typeof (n.end as readonly unknown[])[0] === 'number' &&
+      typeof (n.end as readonly unknown[])[1] === 'number'
+    const startPt: Vec2 | null = hostWall
+      ? hostWall.start
+      : hasExplicitCoords
+        ? [Number((n.start as readonly number[])[0]), Number((n.start as readonly number[])[1])]
+        : null
+    const endPt: Vec2 | null = hostWall
+      ? hostWall.end
+      : hasExplicitCoords
+        ? [Number((n.end as readonly number[])[0]), Number((n.end as readonly number[])[1])]
+        : null
+    const maxProfileU = Math.max(0, ...validProfile.map((pt) => pt.u))
+    const lenM =
+      hostWall && hostWall.lengthM > 0.05
+        ? hostWall.lengthM
+        : startPt && endPt
+          ? Math.max(0.05, Math.hypot(endPt[0] - startPt[0], endPt[1] - startPt[1]))
+          : Math.max(0.05, maxProfileU)
+    const hM =
+      typeof n.heightM === 'number' && Number.isFinite(n.heightM) && n.heightM > 0.2
+        ? n.heightM
+        : hostWall && hostWall.heightM > 0.2
+          ? hostWall.heightM
+          : 2.7432
+
+    let minEffectiveClearanceIn = clearanceIn
+
+    // (a) Check if gradeProfile maxGradeY intrudes into the top-clamped cladding band (`hM - 0.15`)
+    const maxGradeY = Math.max(...validProfile.map((pt) => pt.bottomYM))
+    const clampedTopBottomM = hM - 0.15
+    if (maxGradeY > clampedTopBottomM - minClearanceM) {
+      const topClearanceIn = Math.max(0, round2((clampedTopBottomM - maxGradeY) / 0.0254))
+      minEffectiveClearanceIn = Math.min(minEffectiveClearanceIn, topClearanceIn)
+    }
+
+    // (b) Check if sloped gradeProfile encroaches within `< minIn` of any wall opening sill
+    const rawOpenings: ReadonlyArray<{ startU: number; endU: number; sillYM: number; headYM: number }> = hostWall
+      ? hostWall.openings
+      : Array.isArray(n.openings)
+        ? (n.openings as ReadonlyArray<Record<string, unknown>>)
+            .filter(
+              (op) =>
+                op &&
+                typeof op.startU === 'number' &&
+                Number.isFinite(op.startU) &&
+                typeof op.endU === 'number' &&
+                Number.isFinite(op.endU) &&
+                typeof op.sillYM === 'number' &&
+                Number.isFinite(op.sillYM) &&
+                typeof op.headYM === 'number' &&
+                Number.isFinite(op.headYM),
+            )
+            .map((op) => ({
+              startU: op.startU as number,
+              endU: op.endU as number,
+              sillYM: op.sillYM as number,
+              headYM: op.headYM as number,
+            }))
+        : []
+    for (const op of rawOpenings) {
+      const u0 = Math.max(0, Math.min(lenM, Math.min(op.startU, op.endU)))
+      const u1 = Math.max(0, Math.min(lenM, Math.max(op.startU, op.endU)))
+      if (u1 - u0 <= 0.05) continue
+      const sillY = Math.min(op.sillYM, op.headYM)
+      let localMaxGradeY = Math.max(
+        sampleWallGradeProfile(lenM, validProfile, u0),
+        sampleWallGradeProfile(lenM, validProfile, (u0 + u1) * 0.5),
+        sampleWallGradeProfile(lenM, validProfile, u1),
+      )
+      for (const pt of validProfile) {
+        if (pt.u > u0 && pt.u < u1) {
+          localMaxGradeY = Math.max(localMaxGradeY, pt.bottomYM, sampleWallGradeProfile(lenM, validProfile, pt.u))
+        }
+      }
+      if (localMaxGradeY > 0.01 && sillY - localMaxGradeY < minClearanceM - 0.005) {
+        const sillClearanceIn = Math.max(0, round2((sillY - localMaxGradeY) / 0.0254))
+        minEffectiveClearanceIn = Math.min(minEffectiveClearanceIn, sillClearanceIn)
+      }
+    }
+
+    // (c) Check actual `surfaces:site-grade` terrain elevation vs cladding `gradeProfile` bottom along stations
+    if (startPt && endPt && siteGradeNodes.length > 0) {
+      const wallLvl = typeof n.parentId === 'string' ? nodes[n.parentId] : undefined
+      const wallElevM = typeof wallLvl?.elevation === 'number' && Number.isFinite(wallLvl.elevation) ? wallLvl.elevation : 0
+      const sampleUs = new Set<number>([0, lenM * 0.25, lenM * 0.5, lenM * 0.75, lenM])
+      for (const pt of validProfile) {
+        if (pt.u >= 0 && pt.u <= lenM) sampleUs.add(pt.u)
+      }
+      for (const sg of siteGradeNodes) {
+        if (!Array.isArray(sg.polygon) || sg.polygon.length < 3) continue
+        const sgPoly = (sg.polygon as ReadonlyArray<readonly [number, number]>).filter(
+          (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]),
+        ) as readonly Vec2[]
+        if (sgPoly.length < 3) continue
+        const sgLvl = typeof sg.parentId === 'string' ? nodes[sg.parentId] : undefined
+        const sgElevM = typeof sgLvl?.elevation === 'number' && Number.isFinite(sgLvl.elevation) ? sgLvl.elevation : 0
+        const sgSpec: SiteGradeSpec = {
+          polygon: sgPoly,
+          surfaceKind: String(sg.surfaceKind ?? 'native-hillside') as SiteGradeSurfaceKind,
+          slopeAxis: sg.slopeAxis === 'x' ? 'x' : 'z',
+          slopeProfile: Array.isArray(sg.slopeProfile) ? (sg.slopeProfile as SiteGradeSpec['slopeProfile']) : undefined,
+          slopePct: typeof sg.slopePct === 'number' ? sg.slopePct : undefined,
+          slopeDirectionDeg: typeof sg.slopeDirectionDeg === 'number' ? sg.slopeDirectionDeg : undefined,
+          originElevationY: typeof sg.originElevationY === 'number' ? sg.originElevationY : 0,
+          elevationPoints: Array.isArray(sg.elevationPoints) ? (sg.elevationPoints as SiteGradeSpec['elevationPoints']) : undefined,
+          flatPads: Array.isArray(sg.flatPads) ? (sg.flatPads as SiteGradeSpec['flatPads']) : undefined,
+          baseDatumY: typeof sg.baseDatumY === 'number' ? sg.baseDatumY : -1.0,
+        }
+        for (const u of sampleUs) {
+          const t = lenM > 1e-6 ? Math.max(0, Math.min(1, u / lenM)) : 0
+          const wx = startPt[0] + (endPt[0] - startPt[0]) * t
+          const wz = startPt[1] + (endPt[1] - startPt[1]) * t
+          if (!pointInOrOnSimplePolygon2D(wx, wz, sgPoly, 0.25)) continue
+          const localTerrainY = sampleSiteGradeElevation(sgSpec, wx, wz) + sgElevM - wallElevM
+          const claddingBottomY = Math.max(-4.0, Math.min(hM - 0.15, sampleWallGradeProfile(lenM, validProfile, u)))
+          const stationClearanceIn = round2((claddingBottomY - localTerrainY) / 0.0254)
+          if (stationClearanceIn < minIn - 0.05) {
+            minEffectiveClearanceIn = Math.min(minEffectiveClearanceIn, Math.max(0, stationClearanceIn))
+          }
+        }
+      }
+    }
+
+    if (minEffectiveClearanceIn < minIn - 0.05) {
       push(
         'SRF-IRC-R703-SLOPED-GRADE-CLEARANCE',
         'warning',
         'IRC R703.7.2.1',
-        `Sloped exterior wall finish "${String(n.name ?? n.id)}" has ${clearanceIn}" grade clearance (< ${minIn}" minimum)`,
-        `Maintain at least ${minIn}" clearance between exterior cladding and sloped earth grade (or mark concrete base as retaining wall).`,
+        `Sloped exterior wall finish "${String(n.name ?? n.id)}" has ${round2(minEffectiveClearanceIn)}" effective grade clearance (< ${minIn}" minimum)`,
+        `Maintain at least ${minIn}" clearance between exterior cladding/openings and sloped earth grade along all gradeProfile stations (or mark concrete base as retaining wall).`,
         [n.id],
       )
     }

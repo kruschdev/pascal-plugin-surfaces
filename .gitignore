@@ -5,4 +5,8 @@ assets/
 .DS_Store
 .agent/
 .video-work/
+GEMINI_INFLIGHT.md
+*task.md
+*.db*
+
 

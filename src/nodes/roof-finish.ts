@@ -48,11 +48,19 @@ export const SurfacesRoofFinishNode = BaseNode.extend({
   includeSoffitFascia: z.boolean().default(true),
   soffitFasciaKind: SoffitFasciaKindEnum.default('vinyl-vented-soffit'),
   pipeBoots: z.number().int().min(0).max(30).default(2),
+  colorHex: z.string().optional(),
   customRecipeId: z.string().optional(),
   recipeOverride: z.record(z.string(), z.unknown()).optional(),
 })
 
 export type SurfacesRoofFinishNode = z.infer<typeof SurfacesRoofFinishNode>
+
+function resolveRoofColorHex(node: SurfacesRoofFinishNode): string | undefined {
+  if (typeof node.colorHex === 'string' && node.colorHex.trim()) return node.colorHex.trim()
+  const meta = node.metadata as Record<string, unknown> | undefined
+  const mColor = meta?.colorHex
+  return typeof mColor === 'string' && mColor.trim() ? mColor.trim() : undefined
+}
 
 export function getSurfacesRoofFinishPorts(node: SurfacesRoofFinishNode): NodePort[] {
   const [x, y, zPos] = node.position
@@ -73,6 +81,7 @@ export function buildSurfacesRoofFinishGeometry(
     depthM: node.depthM,
     pitchDeg: node.pitchDeg,
     roofingKind: node.roofingKind as RoofingKind,
+    colorHex: resolveRoofColorHex(node),
   })
   // Pascal's ParametricNodeRenderer applies `node.position` and `node.rotation` on the host group;
   // geometry builders must emit local-space children so transforms are never double-applied.
@@ -150,7 +159,7 @@ export const surfacesRoofFinishRenderDefinition: NodeDefinition<typeof SurfacesR
   },
   geometry: buildSurfacesRoofFinishGeometry,
   geometryKey: (n) =>
-    JSON.stringify([n.roofType, n.widthM, n.depthM, n.pitchDeg, n.roofingKind]),
+    JSON.stringify([n.roofType, n.widthM, n.depthM, n.pitchDeg, n.roofingKind, resolveRoofColorHex(n)]),
   ports: getSurfacesRoofFinishPorts,
   floorplan: buildSurfacesRoofFinishFloorplan,
   presentation: {

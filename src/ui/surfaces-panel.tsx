@@ -63,6 +63,7 @@ type QuickJobKind =
   | 'composite-deck'
   | 'trim-package'
   | 'metal-roof'
+  | 'site-grade'
 
 const PEEL_DOMAINS: readonly SurfaceDomain[] = [
   'drywall',
@@ -111,7 +112,9 @@ export default function SurfacesHostPanel() {
     includeCountertops,
     setIncludeCountertops,
     hiddenDomains,
+    siteGradeHidden,
     toggleDomainVisibility,
+    toggleSiteGradeVisibility,
     resetHiddenDomains,
     setActiveTab,
   } = useSurfacesUi()
@@ -121,7 +124,7 @@ export default function SurfacesHostPanel() {
   const record = nodes as unknown as Readonly<Record<string, SceneNodeLike>>
   const levelId = activeLevelOf(nodes, selectedLevelId)
   const sceneAssembly = useMemo(() => {
-    const allAsm = Object.values(record).filter((n) => n.type === 'surfaces:assembly' && n.visible !== false)
+    const allAsm = Object.values(record).filter((n) => n.type === 'surfaces:assembly')
     return (levelId ? allAsm.find((n) => n.parentId === levelId) : undefined) ?? allAsm[0]
   }, [record, levelId])
   const effectiveClimateZone: ClimateZone =
@@ -137,7 +140,7 @@ export default function SurfacesHostPanel() {
       let matched = 0
       let hiddenCount = 0
       for (const n of Object.values(record)) {
-        if (!n.type.startsWith('surfaces:')) continue
+        if (!n.type.startsWith('surfaces:') || n.type === 'surfaces:assembly') continue
         const match =
           (d === 'stone-slab' && n.type === 'surfaces:counter-slab') ||
           (d === 'roofing' && n.type === 'surfaces:roof-finish') ||
@@ -152,6 +155,17 @@ export default function SurfacesHostPanel() {
     }
     return out
   }, [record, hiddenDomains])
+
+  const effectiveSiteGradeHidden = useMemo(() => {
+    let matched = 0
+    let hiddenCount = 0
+    for (const n of Object.values(record)) {
+      if (n.type !== 'surfaces:site-grade') continue
+      matched += 1
+      if (n.visible === false) hiddenCount += 1
+    }
+    return matched > 0 ? hiddenCount === matched : siteGradeHidden
+  }, [record, siteGradeHidden])
 
   const runAutoPopulate = () => {
     if (!levelId) {
@@ -289,16 +303,39 @@ export default function SurfacesHostPanel() {
       )
       created = res.changes.create
       label = res.result.name
+    } else if (quickJob === 'site-grade') {
+      const res = surfacesAgentOperations.surfaces_place_site_grade(
+        nodes,
+        {
+          levelId,
+          polygon: [
+            [0, 0],
+            [12, 0],
+            [12, 12],
+            [0, 12],
+          ],
+          surfaceKind: 'native-hillside',
+          slopePct: 5,
+        },
+        { activeLevelId: levelId },
+      )
+      created = res.changes.create
+      label = res.result.name
     }
     if (created && created.length > 0) {
       const synced = created.map((entry) => {
         const rec = entry.node as unknown as { type?: string; jobDomain?: SurfaceDomain; visible?: boolean }
+        if (rec.type === 'surfaces:site-grade') {
+          return effectiveSiteGradeHidden ? { ...entry, node: { ...entry.node, visible: false } } : entry
+        }
         const nodeDomain: SurfaceDomain | undefined =
           rec.type === 'surfaces:counter-slab'
             ? 'stone-slab'
             : rec.type === 'surfaces:roof-finish'
               ? 'roofing'
-              : rec.jobDomain
+              : rec.type === 'surfaces:assembly'
+                ? undefined
+                : rec.jobDomain
         const isHidden = nodeDomain ? Boolean(effectiveHiddenDomains[nodeDomain]) : false
         return isHidden ? { ...entry, node: { ...entry.node, visible: false } } : entry
       })
@@ -320,12 +357,30 @@ export default function SurfacesHostPanel() {
     }
     const updates: Array<{ id: string; data: { visible: boolean } }> = []
     for (const n of Object.values(record)) {
-      if (!n.type.startsWith('surfaces:')) continue
+      if (!n.type.startsWith('surfaces:') || n.type === 'surfaces:assembly') continue
       const match =
         (domain === 'stone-slab' && n.type === 'surfaces:counter-slab') ||
         (domain === 'roofing' && n.type === 'surfaces:roof-finish') ||
         n.jobDomain === domain
       if (match) updates.push({ id: n.id, data: { visible: !nextHidden } })
+    }
+    if (updates.length > 0) {
+      runAsSingleSceneHistoryStep(useScene, () => {
+        updateNodes(updates as never)
+      })
+    }
+  }
+
+  const toggleSiteGradePeel = () => {
+    const nextHidden = !effectiveSiteGradeHidden
+    if (siteGradeHidden !== nextHidden) {
+      toggleSiteGradeVisibility()
+    }
+    const updates: Array<{ id: string; data: { visible: boolean } }> = []
+    for (const n of Object.values(record)) {
+      if (n.type === 'surfaces:site-grade') {
+        updates.push({ id: n.id, data: { visible: !nextHidden } })
+      }
     }
     if (updates.length > 0) {
       runAsSingleSceneHistoryStep(useScene, () => {
@@ -381,7 +436,7 @@ export default function SurfacesHostPanel() {
               const nextZone = e.target.value as ClimateZone
               setClimateZone(nextZone)
               const asmUpdates = Object.values(record)
-                .filter((n) => n.type === 'surfaces:assembly' && n.visible !== false)
+                .filter((n) => n.type === 'surfaces:assembly')
                 .map((n) => ({ id: n.id, data: { climateZone: nextZone } }))
               if (asmUpdates.length > 0) {
                 runAsSingleSceneHistoryStep(useScene, () => {
@@ -516,6 +571,7 @@ export default function SurfacesHostPanel() {
           <option value="act-drop-ceiling">2x2 ACT Suspended Drop Ceiling</option>
           <option value="composite-deck">Composite Exterior Deck</option>
           <option value="metal-roof">Standing Seam Metal Roof + Soffit</option>
+          <option value="site-grade">Sloped Site Grade (5% IRC R401.3)</option>
         </select>
         <button type="button" onClick={placeQuickJob} style={{ ...selectStyle, width: 'auto', cursor: 'pointer', fontWeight: 600 }}>
           + Place
@@ -546,6 +602,22 @@ export default function SurfacesHostPanel() {
             </button>
           )
         })}
+        <button
+          type="button"
+          onClick={toggleSiteGradePeel}
+          style={{
+            padding: '3px 7px',
+            borderRadius: 999,
+            fontSize: 10,
+            border: '1px solid #65a30d',
+            background: effectiveSiteGradeHidden ? 'transparent' : '#65a30d28',
+            color: 'inherit',
+            opacity: effectiveSiteGradeHidden ? 0.45 : 1,
+            cursor: 'pointer',
+          }}
+        >
+          {effectiveSiteGradeHidden ? '○' : '●'} Site Grade
+        </button>
       </div>
 
       <div

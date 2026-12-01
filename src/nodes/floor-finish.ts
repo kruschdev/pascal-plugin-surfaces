@@ -22,11 +22,12 @@ import {
   PaintFinishEnum,
   TileAreaEnum,
   TileMaterialEnum,
+  TilePatternEnum,
   TileSizeEnum,
   TrimPackageKindEnum,
 } from './wall-finish'
 
-export { TileAreaEnum, TileMaterialEnum, TileSizeEnum }
+export { TileAreaEnum, TileMaterialEnum, TilePatternEnum, TileSizeEnum }
 
 export const FlooringKindEnum = z.enum([
   'solid-hardwood',
@@ -52,15 +53,6 @@ export const FlooringInstallMethodEnum = z.enum([
 ])
 
 export const FlooringPatternEnum = z.enum(['straight', 'diagonal', 'chevron', 'herringbone'])
-
-export const TilePatternEnum = z.enum([
-  'straight-stack',
-  'brick-offset',
-  'diagonal',
-  'herringbone',
-  'chevron',
-  'versailles',
-])
 
 export const CeilingSystemEnum = z.enum([
   'drywall-flat',
@@ -123,11 +115,19 @@ export const SurfacesFloorFinishNode = BaseNode.extend({
   ceilingPaintFinish: PaintFinishEnum.default('flat'),
   includeTrimPackage: z.boolean().default(false),
   trimPackage: TrimPackageKindEnum.default('craftsman-square'),
+  colorHex: z.string().optional(),
   customRecipeId: z.string().optional(),
   recipeOverride: z.record(z.string(), z.unknown()).optional(),
 })
 
 export type SurfacesFloorFinishNode = z.infer<typeof SurfacesFloorFinishNode>
+
+function resolveFloorColorHex(node: SurfacesFloorFinishNode): string | undefined {
+  if (typeof node.colorHex === 'string' && node.colorHex.trim()) return node.colorHex.trim()
+  const meta = node.metadata as Record<string, unknown> | undefined
+  const mColor = meta?.floorColorHex ?? meta?.colorHex
+  return typeof mColor === 'string' && mColor.trim() ? mColor.trim() : undefined
+}
 
 export function getSurfacesFloorFinishPorts(node: SurfacesFloorFinishNode): NodePort[] {
   const p = node.polygon[0] ?? [0, 0]
@@ -150,6 +150,7 @@ export function buildSurfacesFloorFinishGeometry(
     tileAreaKind: node.tileAreaKind as TileAreaKind,
     deckingKind: node.deckingKind as DeckingKind,
     ceilingSystem: node.ceilingSystem as CeilingSystemKind,
+    colorHex: resolveFloorColorHex(node),
   })
 }
 
@@ -238,6 +239,7 @@ export const surfacesFloorFinishRenderDefinition: NodeDefinition<typeof Surfaces
       n.tileAreaKind,
       n.deckingKind,
       n.ceilingSystem,
+      resolveFloorColorHex(n),
     ]),
   ports: getSurfacesFloorFinishPorts,
   floorplan: buildSurfacesFloorFinishFloorplan,

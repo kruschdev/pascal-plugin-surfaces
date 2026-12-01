@@ -1,6 +1,6 @@
 # Job-Driven Material Recipe Reference
 
-Every surface job in `@kruschdev/pascal-plugin-surfaces` defines its required materials declaratively through a **`SurfaceJobRecipe`** (`src/surfaces/recipes.ts`). The built-in engine ships **44 recipes** and **236 Material SKUs** covering all **15 architectural surface domains** (including swimming pool plaster, glass mosaic waterline tile, and bullnose travertine coping).
+Every surface job in `@kruschdev/pascal-plugin-surfaces` defines its required materials declaratively through a **`SurfaceJobRecipe`** (`src/surfaces/recipes.ts`). The built-in engine ships **45 recipes** and **237 Material SKUs** covering all **15 architectural surface domains** (including architectural board-formed concrete walls, swimming pool plaster, glass mosaic waterline tile, and bullnose travertine coping).
 
 ## Structure of a `SurfaceJobRecipe`
 
@@ -16,9 +16,9 @@ type SurfaceJobRecipe = {
 }
 ```
 
-## Built-In Recipe Coverage (44 Recipes Across 15 Domains)
+## Built-In Recipe Coverage (45 Recipes Across 15 Domains)
 
-- **1–10 Core Envelope & Finishes (28)**: Drywall (4), Paint (2), IECC Insulation (4), Sheathing & WRB (3), Exterior Siding (3), Stone Veneer & Masonry (2), Stone Slabs & Countertops (2), Flooring (3), Tiling, Waterproofing & Pool Surfaces (2: `tiling:porcelain-floor-wet`, `tiling:pool-surfaces`), Roofing (3).
+- **1–10 Core Envelope & Finishes (29)**: Drywall (4), Paint (2), IECC Insulation (4), Sheathing & WRB (3), Exterior Siding (4, including `siding:architectural-concrete`), Stone Veneer & Masonry (2), Stone Slabs & Countertops (2), Flooring (3), Tiling, Waterproofing & Pool Surfaces (2: `tiling:porcelain-floor-wet`, `tiling:pool-surfaces`), Roofing (3).
 - **11. Wall Paneling & Wallcoverings (4)**: `paneling:shiplap-wainscot`, `paneling:acoustic-wood-slat`, `paneling:frp-wet-wall`, `paneling:wallpaper-system`.
 - **12. Specialty Plasters & Microcement (2)**: `plaster:venetian-lime`, `plaster:microcement-seamless`.
 - **13. Architectural Ceilings (4)**: `ceiling:act-drop-grid` (2x2 & 2x4 ASTM C635), `ceiling:tg-wood-plank`, `ceiling:pressed-tin-tile`, `ceiling:exposed-painted-deck`.

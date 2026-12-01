@@ -139,6 +139,15 @@ export const TileAreaEnum = z.enum([
   'pool-waterline',
 ])
 
+export const TilePatternEnum = z.enum([
+  'straight-stack',
+  'brick-offset',
+  'diagonal',
+  'herringbone',
+  'chevron',
+  'versailles',
+])
+
 export const SurfacesWallFinishNode = BaseNode.extend({
   id: objectId('srfwl'),
   type: nodeType('surfaces:wall-finish'),
@@ -196,6 +205,7 @@ export const SurfacesWallFinishNode = BaseNode.extend({
   tileMaterial: TileMaterialEnum.optional(),
   tileSize: TileSizeEnum.optional(),
   tileAreaKind: TileAreaEnum.optional(),
+  tilePattern: TilePatternEnum.optional(),
   groutKind: z.enum(['sanded', 'unsanded', 'epoxy']).optional(),
   includeBackerBoard: z.boolean().optional(),
   includeWaterproofing: z.boolean().optional(),

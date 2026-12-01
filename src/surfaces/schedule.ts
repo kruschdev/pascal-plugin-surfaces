@@ -34,7 +34,7 @@ import {
   evaluateSurfaceJob,
   getSurfaceRecipe,
 } from './recipes'
-import { computeSiteGradeMetrics, type SiteGradeSpec } from './site-grade'
+import { computeSiteGradeMetrics, type SiteGradeSpec, sampleWallGradeProfile } from './site-grade'
 import {
   type CeilingSystemKind,
   type ClimateZone,
@@ -74,6 +74,8 @@ import {
   type TrimPackageKind,
   type VaporBarrierKind,
   type Vec2,
+  WET_TILE_AREAS,
+  type WallGradeProfilePoint,
   type WallPanelingKind,
   type WrbKind,
   csvCell,
@@ -180,13 +182,43 @@ export type SurfacesScheduleOptions = {
   readonly laborRateUsd?: number
 }
 
+function safeCoord(v: unknown, fallback = 0): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback
+  return Math.max(-1e4, Math.min(1e4, n))
+}
+
+function sanitizePolygon2D(raw: unknown): Vec2[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((p) => {
+    const pair = Array.isArray(p) ? p : []
+    return [safeCoord(pair[0], 0), safeCoord(pair[1], 0)]
+  })
+}
+
+function resolveBuildingIdForLevel(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  levelId: string | null | undefined,
+): string {
+  if (!levelId) return '__default_building__'
+  const visited = new Set<string>()
+  let cur: string | null = levelId
+  while (cur && !visited.has(cur)) {
+    visited.add(cur)
+    const node: SceneNodeLike | undefined = nodes[cur]
+    if (!node) break
+    if (node.type === 'building') return node.id
+    cur = typeof node.parentId === 'string' && node.parentId ? node.parentId : null
+  }
+  return '__default_building__'
+}
+
 function polyPerimeterFt(poly: readonly Vec2[]): number {
   if (poly.length < 2) return 0
   let m = 0
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i]!
     const b = poly[(i + 1) % poly.length]!
-    m += Math.hypot(b[0] - a[0], b[1] - a[1])
+    m += Math.hypot(safeCoord(b[0]) - safeCoord(a[0]), safeCoord(b[1]) - safeCoord(a[1]))
   }
   return round2(m * METERS_TO_FEET)
 }
@@ -207,12 +239,15 @@ export function buildSurfacesSchedule(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: SurfacesScheduleOptions = {},
 ): SurfacesSchedule {
-  const all = Object.values(nodes).filter((n) => n.visible !== false)
-  const asm = all.find((n) => n.type === 'surfaces:assembly')
+  const allNodes = Object.values(nodes)
+  const all = allNodes.filter((n) => n.visible !== false)
+  const asm =
+    all.find((n) => n.type === 'surfaces:assembly') ??
+    allNodes.find((n) => n.type === 'surfaces:assembly')
   const climateZone: ClimateZone =
     options.climateZone ?? ((asm?.climateZone as ClimateZone | undefined) ?? '4A')
   const laborRateUsd = options.laborRateUsd ?? 65
-  const customRecipes = readCustomRecipes(all)
+  const customRecipes = readCustomRecipes(allNodes)
 
   const anatomy = extractBuildingSurfaceAnatomy(nodes)
   const wallById = new Map(anatomy.walls.map((w) => [w.id, w]))
@@ -262,24 +297,99 @@ export function buildSurfacesSchedule(
       openingPerimLf = round2(openingPerimLf)
       nodeOpeningAreaSqft = round2(nodeOpeningAreaSqft)
     }
+    const lenM =
+      hostWall?.lengthM && hostWall.lengthM > 0
+        ? hostWall.lengthM
+        : lengthFt > 0
+          ? lengthFt / METERS_TO_FEET
+          : 0
+    const hM =
+      typeof n.heightM === 'number' && Number.isFinite(n.heightM) && n.heightM > 0
+        ? n.heightM
+        : heightFt / METERS_TO_FEET
+    const rawGradeProfile =
+      side !== 'interior' && Array.isArray(n.gradeProfile)
+        ? (n.gradeProfile as readonly WallGradeProfilePoint[]).filter(
+            (pt) => pt && Number.isFinite(pt.u) && Number.isFinite(pt.bottomYM),
+          )
+        : []
+    const hasSlopedGrade = rawGradeProfile.length >= 2 && lenM > 0.05 && hM > 0.05
     const hostWallHeightMatches = !hostWall || Math.abs(heightFt - hostWall.heightFt) <= 0.05
-    const singleFaceNetSqft = hostWall
-      ? hostWallHeightMatches
-        ? hostWall.netAreaSqft
-        : (() => {
-            const hM = typeof n.heightM === 'number' && Number.isFinite(n.heightM) && n.heightM > 0 ? n.heightM : heightFt / METERS_TO_FEET
-            let clippedOpenSqft = 0
-            for (const op of hostWall.openings) {
-              const clippedH = Math.max(0, Math.min(op.headYM, hM) - Math.max(op.sillYM, 0))
-              const opW = Math.max(0, op.endU - op.startU)
-              if (clippedH > 0.05 && opW > 0.05) {
-                clippedOpenSqft += opW * clippedH * SQM_TO_SQFT
+
+    let singleFaceGrossSqft: number
+    let singleFaceNetSqft: number
+    if (hasSlopedGrade) {
+      const stationSet = new Set<number>([0, lenM])
+      for (const pt of rawGradeProfile) {
+        if (pt.u > 0.001 && pt.u < lenM - 0.001) {
+          stationSet.add(pt.u)
+        }
+      }
+      const sortedU = [...stationSet].sort((a, b) => a - b)
+      let grossSqm = 0
+      for (let i = 0; i < sortedU.length - 1; i++) {
+        const u0 = sortedU[i]!
+        const u1 = sortedU[i + 1]!
+        const by0 = Math.max(-4.0, Math.min(hM - 0.15, sampleWallGradeProfile(lenM, rawGradeProfile, u0)))
+        const by1 = Math.max(-4.0, Math.min(hM - 0.15, sampleWallGradeProfile(lenM, rawGradeProfile, u1)))
+        const h0 = Math.max(0, hM - by0)
+        const h1 = Math.max(0, hM - by1)
+        grossSqm += 0.5 * (h0 + h1) * (u1 - u0)
+      }
+      const rawOpenings: ReadonlyArray<{ startU: number; endU: number; sillYM: number; headYM: number }> = hostWall
+        ? hostWall.openings
+        : Array.isArray(n.openings)
+          ? (n.openings as ReadonlyArray<Record<string, unknown>>).map((op) => ({
+              startU: safeCoord(op.startU, 0),
+              endU: safeCoord(op.endU, 0),
+              sillYM: safeCoord(op.sillYM, 0),
+              headYM: safeCoord(op.headYM, 0),
+            }))
+          : []
+      let clippedOpenSqm = 0
+      for (const op of rawOpenings) {
+        const u0 = Math.max(0, Math.min(lenM, Math.min(op.startU, op.endU)))
+        const u1 = Math.max(0, Math.min(lenM, Math.max(op.startU, op.endU)))
+        const opW = u1 - u0
+        if (opW <= 0.05) continue
+        const y0 = Math.min(op.sillYM, op.headYM)
+        const y1 = Math.max(op.sillYM, op.headYM)
+        let maxGradeRaw = Math.max(
+          sampleWallGradeProfile(lenM, rawGradeProfile, u0),
+          sampleWallGradeProfile(lenM, rawGradeProfile, (u0 + u1) * 0.5),
+          sampleWallGradeProfile(lenM, rawGradeProfile, u1),
+        )
+        for (const pt of rawGradeProfile) {
+          if (pt.u > u0 && pt.u < u1) {
+            maxGradeRaw = Math.max(maxGradeRaw, pt.bottomYM, sampleWallGradeProfile(lenM, rawGradeProfile, pt.u))
+          }
+        }
+        const localBottom = Math.max(-4.0, Math.min(hM - 0.15, maxGradeRaw))
+        const clippedH = Math.max(0, Math.min(y1, hM) - Math.max(y0, localBottom))
+        if (clippedH > 0.05) {
+          clippedOpenSqm += opW * clippedH
+        }
+      }
+      singleFaceGrossSqft = round2(Math.max(0, grossSqm * SQM_TO_SQFT))
+      singleFaceNetSqft = round2(Math.max(0, (grossSqm - clippedOpenSqm) * SQM_TO_SQFT))
+    } else {
+      singleFaceNetSqft = hostWall
+        ? hostWallHeightMatches
+          ? hostWall.netAreaSqft
+          : (() => {
+              let clippedOpenSqft = 0
+              for (const op of hostWall.openings) {
+                const clippedH = Math.max(0, Math.min(op.headYM, hM) - Math.max(op.sillYM, 0))
+                const opW = Math.max(0, op.endU - op.startU)
+                if (clippedH > 0.05 && opW > 0.05) {
+                  clippedOpenSqft += opW * clippedH * SQM_TO_SQFT
+                }
               }
-            }
-            return round2(Math.max(0, lengthFt * heightFt - clippedOpenSqft))
-          })()
-      : round2(Math.max(0, lengthFt * heightFt - nodeOpeningAreaSqft))
-    const singleFaceGrossSqft = hostWall && hostWallHeightMatches ? hostWall.grossAreaSqft : round2(lengthFt * heightFt)
+              return round2(Math.max(0, lengthFt * heightFt - clippedOpenSqft))
+            })()
+        : round2(Math.max(0, lengthFt * heightFt - nodeOpeningAreaSqft))
+      singleFaceGrossSqft = hostWall && hostWallHeightMatches ? hostWall.grossAreaSqft : round2(lengthFt * heightFt)
+    }
     const netSqft = round2(singleFaceNetSqft * faceCount)
     const nodeName = n.name ?? n.id
 
@@ -463,6 +573,7 @@ export function buildSurfacesSchedule(
       // Interior wall finish: drywall + optional paint (or standalone paint / tile / stone veneer accent)
       const domain = String(n.jobDomain ?? 'drywall')
       if (domain === 'tiling') {
+        const areaKind = (n.tileAreaKind as TileAreaKind | undefined) ?? 'accent-wall'
         evaluatedJobs.push({
           nodeId: n.id,
           nodeName,
@@ -470,10 +581,10 @@ export function buildSurfacesSchedule(
             netAreaSqft: netSqft,
             tileMaterial: (n.tileMaterial as TileMaterialKind | undefined) ?? 'ceramic',
             tileSize: (n.tileSize as TileSizeKind | undefined) ?? 'subway-3x6',
-            areaKind: (n.tileAreaKind as TileAreaKind | undefined) ?? 'accent-wall',
+            areaKind,
             pattern: (n.tilePattern as TilePattern | undefined) ?? 'brick-offset',
             groutKind: (n.groutKind as GroutKind | undefined) ?? 'unsanded',
-            substrateWood: false,
+            substrateWood: Boolean(n.includeBackerBoard) || (WET_TILE_AREAS.has(areaKind) && areaKind !== 'pool-waterline'),
             includeBackerBoard: n.includeBackerBoard !== false,
             includeWaterproofing: Boolean(n.includeWaterproofing),
             perimeterLf: lengthFt * 2 * faceCount,
@@ -612,14 +723,16 @@ export function buildSurfacesSchedule(
 
   for (const n of all) {
     if (n.type !== 'surfaces:floor-finish') continue
-    const poly = Array.isArray(n.polygon) ? (n.polygon as readonly Vec2[]) : []
+    const poly = sanitizePolygon2D(n.polygon)
+    const rawPolyAreaSqm = poly.length >= 3 ? Math.abs(polygonArea2D(poly)) : 0
+    const polyAreaSqft = Number.isFinite(rawPolyAreaSqm) ? round2(rawPolyAreaSqm * SQM_TO_SQFT) : 0
     const areaSqft =
       typeof n.explicitAreaSqft === 'number' && Number.isFinite(n.explicitAreaSqft) && n.explicitAreaSqft > 0
         ? n.explicitAreaSqft
         : poly.length >= 3
-          ? round2(Math.abs(polygonArea2D(poly)) * SQM_TO_SQFT)
+          ? polyAreaSqft
           : 120
-    const perimLf = poly.length >= 3 ? polyPerimeterFt(poly) : Math.ceil(Math.sqrt(areaSqft) * 4)
+    const perimLf = poly.length >= 3 ? polyPerimeterFt(poly) : Math.ceil(Math.sqrt(Math.max(0, areaSqft)) * 4)
     const domain = String(n.jobDomain ?? 'flooring')
     const override = n.recipeOverride as RecipeOverride | undefined
     const nodeName = n.name ?? n.id
@@ -858,7 +971,7 @@ export function buildSurfacesSchedule(
 
     evaluatedJobs.push({ nodeId: n.id, nodeName: n.name ?? n.id, job: slabJob })
 
-    if (n.includeBacksplash) {
+    if (n.includeBacksplash && n.application !== 'full-backsplash') {
       const bsSqft = round2(lenM * METERS_TO_FEET * 1.5) // 18" standard backsplash
       evaluatedJobs.push({
         nodeId: n.id,
@@ -1062,24 +1175,54 @@ export function buildSurfacesSchedule(
   const includeInsulation = asm ? asm.includeInsulation !== false : false
   const vaporBarrier: VaporBarrierKind = (asm?.vaporBarrier as VaporBarrierKind | undefined) ?? 'kraft-faced'
   const extWallSqft = anatomy.totalExteriorWallNetSqft
-  // Avoid double-counting stacked stories in multi-story homes: cap attic area to roof footprint or largest single level
-  const conditionedByLevel = new Map<string, number>()
+  // Avoid double-counting stacked stories inside a single multi-story building while summing independent buildings
+  const levelsByBuilding = new Map<string, Set<string>>()
+  for (const lvlId of anatomy.levelIds) {
+    const bId = resolveBuildingIdForLevel(nodes, lvlId)
+    let set = levelsByBuilding.get(bId)
+    if (!set) {
+      set = new Set<string>()
+      levelsByBuilding.set(bId, set)
+    }
+    set.add(lvlId)
+  }
+  const conditionedByBuildingAndLevel = new Map<string, Map<string, number>>()
   for (const r of anatomy.rooms) {
     if (r.isOutdoor || r.roomKind === 'garage') continue
-    const key = r.levelId ?? '__default__'
-    conditionedByLevel.set(key, (conditionedByLevel.get(key) ?? 0) + r.floorAreaSqft)
+    const bId = resolveBuildingIdForLevel(nodes, r.levelId)
+    const lvlKey = r.levelId ?? '__default__'
+    let byLvl = conditionedByBuildingAndLevel.get(bId)
+    if (!byLvl) {
+      byLvl = new Map<string, number>()
+      conditionedByBuildingAndLevel.set(bId, byLvl)
+    }
+    byLvl.set(lvlKey, (byLvl.get(lvlKey) ?? 0) + r.floorAreaSqft)
+    let lSet = levelsByBuilding.get(bId)
+    if (!lSet) {
+      lSet = new Set<string>()
+      levelsByBuilding.set(bId, lSet)
+    }
+    lSet.add(lvlKey)
   }
-  const maxSingleLevelSqft = round2(Math.max(0, ...conditionedByLevel.values()))
-  const totalRoofFlatSqft = round2(anatomy.roofPlanes.reduce((s, rp) => s + rp.flatAreaSqft, 0))
-  const atticAreaSqft =
-    anatomy.levelIds.length <= 1
-      ? anatomy.totalConditionedFloorSqft
-      : round2(
-          Math.min(
-            anatomy.totalConditionedFloorSqft,
-            totalRoofFlatSqft > 0 ? totalRoofFlatSqft : maxSingleLevelSqft,
-          ),
-        )
+  const roofFlatByBuilding = new Map<string, number>()
+  for (const rp of anatomy.roofPlanes) {
+    const bId = resolveBuildingIdForLevel(nodes, rp.levelId)
+    roofFlatByBuilding.set(bId, (roofFlatByBuilding.get(bId) ?? 0) + rp.flatAreaSqft)
+  }
+  let summedAtticSqft = 0
+  if (conditionedByBuildingAndLevel.size === 0) {
+    summedAtticSqft = anatomy.totalConditionedFloorSqft
+  } else {
+    for (const [bId, byLvl] of conditionedByBuildingAndLevel.entries()) {
+      const bTotalCond = [...byLvl.values()].reduce((s, v) => s + v, 0)
+      const bMaxSingle = Math.max(0, ...byLvl.values())
+      const bRoofFlat = roofFlatByBuilding.get(bId) ?? 0
+      const bLevelCount = levelsByBuilding.get(bId)?.size ?? byLvl.size
+      summedAtticSqft +=
+        bLevelCount <= 1 ? bTotalCond : Math.min(bTotalCond, bRoofFlat > 0 ? bRoofFlat : bMaxSingle)
+    }
+  }
+  const atticAreaSqft = round2(summedAtticSqft)
   const rimJoistSqft = round2(anatomy.totalExteriorPerimeterLf * 0.95) // ~11.5" tall rim band
 
   const includeAirSealing = asm ? asm.includeAirSealing !== false : false
@@ -1243,9 +1386,10 @@ export function buildSurfacesSchedule(
   let totalSiteGradeSqft = 0
   for (const n of all) {
     if (n.type !== 'surfaces:site-grade' || !Array.isArray(n.polygon) || n.polygon.length < 3) continue
+    const cleanGradePoly = sanitizePolygon2D(n.polygon)
     const surfaceKind = String(n.surfaceKind ?? 'native-hillside') as SiteGradeSpec['surfaceKind']
     const m = computeSiteGradeMetrics({
-      polygon: n.polygon as unknown as readonly (readonly [number, number])[],
+      polygon: cleanGradePoly,
       surfaceKind,
       slopeAxis: n.slopeAxis === 'x' ? 'x' : 'z',
       slopeProfile: Array.isArray(n.slopeProfile) ? (n.slopeProfile as SiteGradeSpec['slopeProfile']) : undefined,
