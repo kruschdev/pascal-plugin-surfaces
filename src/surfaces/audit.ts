@@ -121,6 +121,14 @@ export function auditSceneSurfaces(
     findings.push({ id: `srf_f_${seq++}`, ruleId, severity, codeRef, title, message, nodeIds })
   }
 
+  const explicitPowderWetOptIn = (n: SceneNodeLike): boolean => {
+    const rid = typeof n.roomId === 'string' ? n.roomId : ''
+    const zone = rid ? nodes[rid] : undefined
+    const zMeta = zone?.metadata && typeof zone.metadata === 'object' ? (zone.metadata as Record<string, unknown>) : null
+    const sp = zMeta?.surfacePlan && typeof zMeta.surfacePlan === 'object' ? (zMeta.surfacePlan as Record<string, unknown>) : null
+    return sp?.hasShower === true || sp?.hasTub === true || sp?.wetSurroundAreaKind === 'shower-surround' || sp?.wetSurroundAreaKind === 'tub-surround'
+  }
+
   // 1. Assembly-level IECC insulation & vapor barrier checks
   for (const n of all) {
     if (n.type !== 'surfaces:assembly') continue
@@ -314,6 +322,20 @@ export function auditSceneSurfaces(
             [n.id],
           )
         }
+        if (
+          (areaKind === 'shower-surround' || areaKind === 'tub-surround') &&
+          isPowderOrHalfBathName(String(n.roomName ?? n.name ?? '')) &&
+          !explicitPowderWetOptIn(n)
+        ) {
+          push(
+            'SRF-BP-POWDER-SURROUND',
+            'warning',
+            'Blueprint Finish Schedule / IRC R307',
+            `Wet ${areaKind} placed inside half-bath / powder room "${n.roomName ?? n.name ?? n.id}"`,
+            'Powder rooms typically contain only a water closet and lavatory; remove the phantom shower/tub surround or mark the zone explicitly if a shower is planned.',
+            [n.id],
+          )
+        }
       }
     }
 
@@ -469,7 +491,8 @@ export function auditSceneSurfaces(
       }
       if (
         (areaKind === 'shower-surround' || areaKind === 'tub-surround') &&
-        isPowderOrHalfBathName(String(n.roomName ?? n.name ?? ''))
+        isPowderOrHalfBathName(String(n.roomName ?? n.name ?? '')) &&
+        !explicitPowderWetOptIn(n)
       ) {
         push(
           'SRF-BP-POWDER-SURROUND',

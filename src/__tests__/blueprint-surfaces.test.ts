@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { SurfacesWallFinishNode } from '../nodes/wall-finish'
 import { auditSceneSurfaces } from '../surfaces/audit'
 import { planSurfacesAutoPopulate } from '../surfaces/autopopulate'
-import { parseBlueprintFinishSpec } from '../surfaces/blueprint-resolver'
+import { parseBlueprintFinishSpec, parseRoofingKindFromText } from '../surfaces/blueprint-resolver'
 import { buildSurfacesBom } from '../surfaces/pricing'
 import { buildSurfacesSchedule } from '../surfaces/schedule'
 import type { SceneNodeLike } from '../surfaces/tables'
@@ -253,7 +254,7 @@ describe('Blueprint-Referenced Surfaces Engine', () => {
     expect(bom.grandTotalUsd).toBeGreaterThan(15000)
   })
 
-  test('audit flags a manually placed phantom shower surround inside a Powder Room', () => {
+  test('audit flags a manually placed phantom shower surround inside a Powder Room (floor & wall) unless explicitly opted in', () => {
     const badScene: Record<string, SceneNodeLike> = {
       lvl_1: { id: 'lvl_1', type: 'level', name: '1F', level: 0 },
       srffl_bad: {
@@ -271,8 +272,187 @@ describe('Blueprint-Referenced Surfaces Engine', () => {
         includeWaterproofing: true,
         includeCeilingDrywall: false,
       },
+      srfwl_bad: {
+        id: 'srfwl_bad',
+        type: 'surfaces:wall-finish',
+        parentId: 'lvl_1',
+        name: 'Powder Room Wet Shower Wall',
+        roomName: 'Powder Room',
+        roomKind: 'bathroom',
+        side: 'interior',
+        jobDomain: 'tiling',
+        tileMaterial: 'porcelain',
+        tileSize: '12x24',
+        tileAreaKind: 'shower-surround',
+        includeBackerBoard: true,
+        includeWaterproofing: true,
+      },
     }
     const audit = auditSceneSurfaces(badScene)
-    expect(audit.findings.some((f) => f.ruleId === 'SRF-BP-POWDER-SURROUND')).toBe(true)
+    expect(audit.findings.filter((f) => f.ruleId === 'SRF-BP-POWDER-SURROUND').length).toBe(2)
+
+    // Explicit zone opt-in suppresses warning
+    const optInScene: Record<string, SceneNodeLike> = {
+      ...badScene,
+      z_pdr: {
+        id: 'z_pdr',
+        type: 'zone',
+        parentId: 'lvl_1',
+        name: 'Powder Room',
+        metadata: { surfacePlan: { hasShower: true } },
+      },
+      srffl_bad: { ...badScene.srffl_bad!, roomId: 'z_pdr' },
+      srfwl_bad: { ...badScene.srfwl_bad!, roomId: 'z_pdr' },
+    }
+    const auditOptIn = auditSceneSurfaces(optInScene)
+    expect(auditOptIn.findings.some((f) => f.ruleId === 'SRF-BP-POWDER-SURROUND')).toBe(false)
+  })
+
+  test('audit-fix regressions: Zod includeBackerBoard, regex precedence, invalid climateZone, soffit/garage IRC guards, plaster/paneling walls & per-building envelope isolation', () => {
+    // 1. Zod preserves includeBackerBoard on SurfacesWallFinishNode
+    const parsedWall = SurfacesWallFinishNode.parse({
+      id: 'srfwl_test1',
+      type: 'surfaces:wall-finish',
+      side: 'interior',
+      jobDomain: 'tiling',
+      tileMaterial: 'porcelain',
+      tileSize: '12x24',
+      tileAreaKind: 'accent-wall',
+      includeBackerBoard: true,
+    })
+    expect(parsedWall.includeBackerBoard).toBe(true)
+
+    // 2. Roofing & flooring & tile regex precedence
+    expect(parseRoofingKindFromText('EPDM flat roof membrane')).toBe('epdm-flat-membrane')
+    expect(parseRoofingKindFromText('GAF Timberline HDZ Charcoal Slate Shingles')).toBe('asphalt-architectural')
+    expect(parseRoofingKindFromText('Natural Vermont Slate Roof')).toBe('natural-slate')
+
+    const lvpRoom = parseBlueprintFinishSpec('Kitchen', 'kitchen', {
+      floorFinish: 'Wide-Plank White Oak LVP',
+      countertopOrAccent: 'Quartz Countertop (no backsplash)',
+    })
+    expect(lvpRoom.flooringKind).toBe('lvp-click-lock')
+    expect(lvpRoom.countertops?.[0]?.includeBacksplash).toBe(false)
+
+    const inchTile = parseBlueprintFinishSpec('Bath', 'bathroom', {
+      floorFinish: '24" × 24" Porcelain Tile',
+      wallFinish: 'Full-Height Statement Wall Tile',
+    })
+    expect(inchTile.floorTileSize).toBe('24x24')
+    expect(inchTile.wallTileMaterial).toBe('porcelain')
+
+    // 3. Invalid climateZone + includeSoffitFascia:false + garage ceilingSystem + explicit hasShower + plaster/paneling + multi-building isolation
+    const multiBldgScene: Record<string, SceneNodeLike> = {
+      site_1: {
+        id: 'site_1',
+        type: 'site',
+        name: 'Multi-Building Site',
+        metadata: {
+          sourceKind: 'hybrid',
+          surfacePlan: {
+            climateZone: 'INVALID_99Z', // must safely fall back to '4A' without crashing!
+            exteriorSiding: 'stucco-3coat',
+            includeStoneVeneerAccent: false,
+          },
+        },
+      },
+      bldg_main: {
+        id: 'bldg_main',
+        type: 'building',
+        parentId: 'site_1',
+        name: 'Main House',
+        metadata: { surfacePlan: { exteriorSiding: 'stucco-3coat', exteriorColorHex: '#D8CEC2' } },
+      },
+      bldg_adu: {
+        id: 'bldg_adu',
+        type: 'building',
+        parentId: 'site_1',
+        name: 'ADU',
+        metadata: { surfacePlan: { exteriorSiding: 'cedar-wood-lap', exteriorColorHex: '#8C6849' } },
+      },
+      lvl_main: { id: 'lvl_main', type: 'level', parentId: 'bldg_main', name: 'Main 1F', level: 0 },
+      lvl_adu: { id: 'lvl_adu', type: 'level', parentId: 'bldg_adu', name: 'ADU 1F', level: 0 },
+
+      // Main house walls (10m x 6m)
+      wm1: { id: 'wm1', type: 'wall', parentId: 'lvl_main', start: [0, 0], end: [10, 0], height: 2.8, thickness: 0.16, interiorMaterial: { properties: { color: '#E2DFD8' } } },
+      wm2: { id: 'wm2', type: 'wall', parentId: 'lvl_main', start: [10, 0], end: [10, 6], height: 2.8, thickness: 0.16, interiorMaterial: { properties: { color: '#E2DFD8' } } },
+      wm3: { id: 'wm3', type: 'wall', parentId: 'lvl_main', start: [10, 6], end: [0, 6], height: 2.8, thickness: 0.16, interiorMaterial: { properties: { color: '#E2DFD8' } } },
+      wm4: { id: 'wm4', type: 'wall', parentId: 'lvl_main', start: [0, 6], end: [0, 0], height: 2.8, thickness: 0.16, interiorMaterial: { properties: { color: '#E2DFD8' } } },
+      wmp: { id: 'wmp', type: 'wall', parentId: 'lvl_main', start: [5, 0], end: [5, 6], height: 2.8, thickness: 0.12 },
+
+      z_study: {
+        id: 'z_study',
+        type: 'zone',
+        parentId: 'lvl_main',
+        name: 'Study',
+        polygon: [[0, 0], [5, 0], [5, 6], [0, 6]],
+        metadata: {
+          finishSpec: { wallFinish: 'Venetian Plaster Accent #2F4538', floorFinish: 'White Oak Wood Floors' },
+        },
+      },
+      z_garage: {
+        id: 'z_garage',
+        type: 'zone',
+        parentId: 'lvl_main',
+        name: 'Garage',
+        polygon: [[5, 0], [10, 0], [10, 6], [5, 6]],
+        metadata: {
+          finishSpec: { ceilingFinish: 'Exposed painted deck' },
+        },
+      },
+      roof_main: {
+        id: 'roof_main',
+        type: 'roof',
+        parentId: 'lvl_main',
+        name: 'Main Roof',
+        position: [5, 2.8, 3],
+        width: 10.2,
+        depth: 6.2,
+        pitch: 28.4,
+        roofType: 'gable',
+        metadata: { surfacePlan: { includeSoffitFascia: false } },
+      },
+
+      // ADU walls (5m x 5m offset in Z)
+      wa1: { id: 'wa1', type: 'wall', parentId: 'lvl_adu', start: [0, 12], end: [5, 12], height: 2.5, thickness: 0.16 },
+      wa2: { id: 'wa2', type: 'wall', parentId: 'lvl_adu', start: [5, 12], end: [5, 17], height: 2.5, thickness: 0.16 },
+      wa3: { id: 'wa3', type: 'wall', parentId: 'lvl_adu', start: [5, 17], end: [0, 17], height: 2.5, thickness: 0.16 },
+      wa4: { id: 'wa4', type: 'wall', parentId: 'lvl_adu', start: [0, 17], end: [0, 12], height: 2.5, thickness: 0.16 },
+      z_pdr_opt: {
+        id: 'z_pdr_opt',
+        type: 'zone',
+        parentId: 'lvl_adu',
+        name: 'Powder Room',
+        polygon: [[0, 12], [5, 12], [5, 17], [0, 17]],
+        metadata: {
+          finishSpec: { floorFinish: 'Porcelain Tile' },
+          surfacePlan: { hasShower: true },
+        },
+      },
+    }
+
+    const plan = planSurfacesAutoPopulate(multiBldgScene)
+    const populated = materialize(multiBldgScene, plan)
+
+    // Per-building cladding isolation: Main stays stucco-3coat, ADU gets cedar-wood-lap!
+    const mainExt = Object.values(populated).filter((n) => n.type === 'surfaces:wall-finish' && n.side === 'exterior' && n.parentId === 'lvl_main')
+    const aduExt = Object.values(populated).filter((n) => n.type === 'surfaces:wall-finish' && n.side === 'exterior' && n.parentId === 'lvl_adu')
+    expect(mainExt.every((w) => w.sidingKind === 'stucco-3coat')).toBe(true)
+    expect(aduExt.every((w) => w.sidingKind === 'cedar-wood-lap')).toBe(true)
+
+    // Room paint hex beats default wall interiorMaterial color (#E2DFD8 -> #2F4538), and plaster wall emitted!
+    const studyDrywall = Object.values(populated).find((n) => n.type === 'surfaces:wall-finish' && n.jobDomain === 'drywall' && n.roomName === 'Study')
+    expect(studyDrywall?.colorHex).toBe('#2F4538')
+    const studyPlaster = Object.values(populated).find((n) => n.type === 'surfaces:wall-finish' && n.jobDomain === 'plaster' && n.roomName === 'Study')
+    expect(studyPlaster?.plasterKind).toBe('venetian-lime-plaster')
+
+    // Explicit surfacePlan.hasShower: true overrides Powder Room prose default!
+    const pdrShower = Object.values(populated).find((n) => n.type === 'surfaces:floor-finish' && n.roomId === 'z_pdr_opt' && n.tileAreaKind === 'shower-surround')
+    expect(pdrShower).toBeDefined()
+
+    // Zero IRC audit errors even with includeSoffitFascia:false & garage exposed-ceiling prose!
+    const audit = auditSceneSurfaces(populated)
+    expect(audit.errorCount).toBe(0)
+    expect(audit.warningCount).toBe(0)
   })
 })

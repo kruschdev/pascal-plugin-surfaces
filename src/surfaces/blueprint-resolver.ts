@@ -10,8 +10,10 @@
  * Pure framework-free TypeScript: zero `three`, `react`, `@pascal-app/*`, `next`, or `node:*`.
  */
 
+import { belongsToLevel } from '@kruschdev/pascal-mep-kernel/anatomy'
 import type { SurfaceRoofPlaneAnalysis, SurfaceRoomAnalysis, SurfaceWallAnalysis } from './geometry'
 import {
+  CLIMATE_ZONE_SPECS,
   type CeilingSystemKind,
   type ClimateZone,
   type CounterApplication,
@@ -108,13 +110,21 @@ export type BlueprintRoomSurfacePlan = {
 
 export type BlueprintWallSurfacePlan = {
   readonly exteriorSiding?: SidingKind
+  /** Explicit wall-level exterior color override from `wall.metadata.surfacePlan` */
   readonly exteriorColorHex?: string
+  /** Fallback exterior color read from `wall.exteriorMaterial.properties.color` */
+  readonly materialExteriorColorHex?: string
   readonly stoneVeneerKind?: StoneVeneerKind | 'none'
+  /** Explicit wall-level interior color override from `wall.metadata.surfacePlan` */
   readonly interiorColorHex?: string
+  /** Fallback interior color read from `wall.interiorMaterial.properties.color` */
+  readonly materialInteriorColorHex?: string
   readonly interiorJobDomain?: 'drywall' | 'tiling' | 'wall-paneling' | 'plaster'
   readonly tileMaterial?: TileMaterialKind
   readonly tileSize?: TileSizeKind
   readonly tileAreaKind?: TileAreaKind
+  readonly panelingKind?: WallPanelingKind
+  readonly plasterKind?: PlasterKind
   readonly sourceRef?: string
 }
 
@@ -287,24 +297,28 @@ export function parseSidingKindFromText(text: string): SidingKind | undefined {
  */
 export function parseRoofingKindFromText(text: string): RoofingKind | undefined {
   const t = text.toLowerCase()
-  if (/\b(tpo|built[\s-]*up|torch[\s-]*down|everguard|flat\s*cricket|flat\s*roof)\b/.test(t)) return 'tpo-flat-membrane'
   if (/\bepdm\b/.test(t)) return 'epdm-flat-membrane'
+  if (/\b(tpo|built[\s-]*up|torch[\s-]*down|everguard|flat\s*cricket|flat\s*roof)\b/.test(t)) return 'tpo-flat-membrane'
   if (/\bstanding[\s-]*seam\b/.test(t)) return 'standing-seam-metal'
   if (/\bcorrugated\b/.test(t)) return 'corrugated-metal'
   if (/\b(clay\s*tile|spanish\s*tile|mission\s*tile|terracotta)\b/.test(t)) return 'clay-tile'
   if (/\bconcrete\s*tile\b/.test(t)) return 'concrete-tile'
-  if (/\bslate\b/.test(t)) return 'natural-slate'
   if (/\b(cedar\s*shake|wood\s*shake)\b/.test(t)) return 'cedar-shake'
   if (/\b(designer\s*shingle|grand\s*manor|camelot)\b/.test(t)) return 'asphalt-designer'
   if (/\b3[\s-]*tab\b/.test(t)) return 'asphalt-3tab'
+  // Check asphalt/shingle/brand BEFORE `slate` so color names like "Timberline Charcoal Slate" stay asphalt
   if (/\b(asphalt|shingle|timberline|cool\s*series|comp(?:osition)?\s*roof)\b/.test(t)) return 'asphalt-architectural'
+  if (/\bslate\b/.test(t)) return 'natural-slate'
   return undefined
 }
 
 /**
  * Parse natural-language tile material & format into canonical `TileMaterialKind` & `TileSizeKind`.
  */
-function parseTileSpecFromText(text: string): { material?: TileMaterialKind; size?: TileSizeKind } {
+function parseTileSpecFromText(
+  text: string,
+  options: { readonly defaultGenericTile?: TileMaterialKind } = {},
+): { material?: TileMaterialKind; size?: TileSizeKind } {
   const t = text.toLowerCase()
   let material: TileMaterialKind | undefined
   if (/\b(travertine|limestone)\b/.test(t)) material = 'travertine'
@@ -315,21 +329,22 @@ function parseTileSpecFromText(text: string): { material?: TileMaterialKind; siz
   else if (/\bslate\b/.test(t)) material = 'slate'
   else if (/\b(glass\s*mosaic|glass\s*tile)\b/.test(t)) material = 'glass-mosaic'
   else if (/\b(porcelain|trevi\s*crema|large[\s-]*format|graphic\s*tile)\b/.test(t)) material = 'porcelain'
-  else if (/\b(ceramic|subway|tile)\b/.test(t)) material = 'ceramic'
+  else if (/\b(ceramic|subway)\b/.test(t)) material = 'ceramic'
+  else if (/\btile\b/.test(t)) material = options.defaultGenericTile ?? 'ceramic'
 
   let size: TileSizeKind | undefined
-  if (/\b24\s*x\s*24\b/.test(t)) size = '24x24'
-  else if (/\b12\s*x\s*24\b/.test(t)) size = '12x24'
-  else if (/\b18\s*x\s*18\b/.test(t)) size = '18x18'
-  else if (/\b12\s*x\s*12\b/.test(t)) size = '12x12'
-  else if (/\b6\s*x\s*24\b/.test(t)) size = '6x24-plank'
-  else if (/\b8\s*x\s*48\b/.test(t)) size = '8x48-plank'
-  else if (/\b4\s*x\s*12\b/.test(t)) size = 'subway-4x12'
-  else if (/\b(3\s*x\s*6|subway)\b/.test(t)) size = 'subway-3x6'
+  if (/\b24\s*"?\s*[x×]\s*24\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = '24x24'
+  else if (/\b12\s*"?\s*[x×]\s*24\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = '12x24'
+  else if (/\b18\s*"?\s*[x×]\s*18\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = '18x18'
+  else if (/\b12\s*"?\s*[x×]\s*12\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = '12x12'
+  else if (/\b6\s*"?\s*[x×]\s*24\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = '6x24-plank'
+  else if (/\b8\s*"?\s*[x×]\s*48\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = '8x48-plank'
+  else if (/\b4\s*"?\s*[x×]\s*12\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = 'subway-4x12'
+  else if (/\b(3\s*"?\s*[x×]\s*6\s*"?|subway)\b/.test(t)) size = 'subway-3x6'
   else if (/\bpenny\b/.test(t)) size = 'penny'
   else if (/\bhex\b/.test(t)) size = 'hex-2'
-  else if (/\b2\s*x\s*2\b/.test(t)) size = 'mosaic-2x2'
-  else if (/\b1\s*x\s*1\b/.test(t)) size = 'mosaic-1x1'
+  else if (/\b2\s*"?\s*[x×]\s*2\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = 'mosaic-2x2'
+  else if (/\b1\s*"?\s*[x×]\s*1\s*"?(?:\b|(?=\s|$|[^0-9]))/.test(t)) size = 'mosaic-1x1'
   else if (/\blarge[\s-]*format\b/.test(t)) size = material === 'travertine' ? '24x24' : '12x24'
 
   return { material, size }
@@ -392,14 +407,6 @@ export function parseBlueprintFinishSpec(
       else if (/\bipe\b/.test(ft)) plan.deckingKind = 'ipe-hardwood-deck'
       else if (/\bcedar\b/.test(ft)) plan.deckingKind = 'western-red-cedar-deck'
       else if (/\b(trex|composite)\b/.test(ft)) plan.deckingKind = 'composite-trex'
-    } else if (/\b(white\s*oak|wide[\s-]*plank|wood\s*floor|hardwood|oak\s*floor|walnut\s*floor|maple\s*floor|parquet)\b/.test(ft)) {
-      plan.floorJobDomain = 'flooring'
-      plan.flooringKind = /\bsolid\s*(?:hard)?wood\b/.test(ft) ? 'solid-hardwood' : 'engineered-hardwood'
-      plan.floorInstallMethod = defaultInstallMethodForFlooring(plan.flooringKind)
-      if (/\bherringbone\b/.test(ft)) plan.floorPattern = 'herringbone'
-      else if (/\bchevron\b/.test(ft)) plan.floorPattern = 'chevron'
-      else if (/\bdiagonal\b/.test(ft)) plan.floorPattern = 'diagonal'
-      plan.floorColorHex = /\bwhite\s*oak\b/.test(ft) ? '#CBBAA2' : /\bwalnut\b/.test(ft) ? '#7A5B43' : '#BFA382'
     } else if (/\b(lvp|luxury\s*vinyl|vinyl\s*plank)\b/.test(ft)) {
       plan.floorJobDomain = 'flooring'
       plan.flooringKind = 'lvp-click-lock'
@@ -408,6 +415,14 @@ export function parseBlueprintFinishSpec(
       plan.floorJobDomain = 'flooring'
       plan.flooringKind = 'laminate'
       plan.floorInstallMethod = 'click-lock'
+    } else if (/\b(white\s*oak|wide[\s-]*plank|wood\s*floor|hardwood|oak\s*floor|walnut\s*floor|maple\s*floor|parquet)\b/.test(ft)) {
+      plan.floorJobDomain = 'flooring'
+      plan.flooringKind = /\bsolid\s*(?:hard)?wood\b/.test(ft) ? 'solid-hardwood' : 'engineered-hardwood'
+      plan.floorInstallMethod = defaultInstallMethodForFlooring(plan.flooringKind)
+      if (/\bherringbone\b/.test(ft)) plan.floorPattern = 'herringbone'
+      else if (/\bchevron\b/.test(ft)) plan.floorPattern = 'chevron'
+      else if (/\bdiagonal\b/.test(ft)) plan.floorPattern = 'diagonal'
+      plan.floorColorHex = /\bwhite\s*oak\b/.test(ft) ? '#CBBAA2' : /\bwalnut\b/.test(ft) ? '#7A5B43' : '#BFA382'
     } else if (/\b(carpet|broadloom)\b/.test(ft)) {
       plan.floorJobDomain = 'flooring'
       plan.flooringKind = 'carpet'
@@ -456,7 +471,7 @@ export function parseBlueprintFinishSpec(
     const wt = wallText.toLowerCase()
     if (/\b(full[\s-]*height\s*statement\s*wall\s*tile|statement\s*wall\s*tile)\b/.test(wt)) {
       plan.wallJobDomain = 'tiling'
-      const parsed = parseTileSpecFromText(wallText)
+      const parsed = parseTileSpecFromText(wallText, { defaultGenericTile: 'porcelain' })
       plan.wallTileMaterial = parsed.material ?? 'porcelain'
       plan.wallTileSize = parsed.size ?? '12x24'
       plan.wallTileAreaKind = 'accent-wall'
@@ -564,7 +579,7 @@ export function parseBlueprintFinishSpec(
           depthM: 0.65,
           cutoutCount: 1,
           overhangIn: 1.5,
-          includeBacksplash: /\bbacksplash\b/.test(ct) || true,
+          includeBacksplash: !/\bno\s+backsplash\b/.test(ct),
         })
       } else if (slabKind) {
         slabs.push({
@@ -576,7 +591,7 @@ export function parseBlueprintFinishSpec(
           depthM: parsedDims?.shortM ?? 0.65,
           cutoutCount: 1,
           overhangIn: 1.5,
-          includeBacksplash: /\bbacksplash\b/.test(ct) || true,
+          includeBacksplash: !/\bno\s+backsplash\b/.test(ct),
         })
       }
     } else if (roomKind === 'bathroom') {
@@ -634,17 +649,33 @@ export function hasBlueprintSurfaceContext(nodes: Readonly<Record<string, SceneN
 }
 
 /**
- * Extract whole-building envelope surface plan from `site.metadata` and `building.metadata`.
+ * Walk `level -> building -> site` ancestry for a given level (if supplied) so multi-building sites
+ * keep distinct building envelope overrides isolated instead of overwriting each other.
  */
 export function resolveBlueprintEnvelopePlan(
   nodes: Readonly<Record<string, SceneNodeLike>>,
+  levelId?: string | null,
 ): BlueprintEnvelopeSurfacePlan {
   const merged: Record<string, unknown> = {}
-  const ordered = [
-    ...Object.values(nodes).filter((n) => n.type === 'site'),
-    ...Object.values(nodes).filter((n) => n.type === 'building'),
-  ]
-  for (const n of ordered) {
+  const sites = Object.values(nodes).filter((n) => n.type === 'site')
+  const buildings: SceneNodeLike[] = []
+  if (levelId && nodes[levelId]) {
+    let cur: SceneNodeLike | undefined = nodes[levelId]
+    const visited = new Set<string>()
+    while (cur && !visited.has(cur.id)) {
+      visited.add(cur.id)
+      if (cur.type === 'building') {
+        buildings.push(cur)
+        break
+      }
+      cur = typeof cur.parentId === 'string' ? nodes[cur.parentId] : undefined
+    }
+  } else {
+    const allBldgs = Object.values(nodes).filter((n) => n.type === 'building')
+    if (allBldgs.length === 1) buildings.push(allBldgs[0]!)
+  }
+
+  for (const n of [...sites, ...buildings]) {
     const meta = asRecord(n.metadata)
     if (!meta) continue
     const sp = asRecord(meta.surfacePlan)
@@ -661,11 +692,26 @@ export function resolveBlueprintEnvelopePlan(
       }
     }
   }
+
+  // Runtime-validate enum/table keys so malformed JSON blueprints never crash CLIMATE_ZONE_SPECS lookups
+  if (typeof merged.climateZone !== 'string' || !(merged.climateZone in CLIMATE_ZONE_SPECS)) {
+    delete merged.climateZone
+  }
+  if (
+    typeof merged.drywallFinishLevel !== 'number' ||
+    !Number.isInteger(merged.drywallFinishLevel) ||
+    merged.drywallFinishLevel < 0 ||
+    merged.drywallFinishLevel > 5
+  ) {
+    delete merged.drywallFinishLevel
+  }
   return merged as BlueprintEnvelopeSurfacePlan
 }
 
 /**
  * Extract per-wall blueprint surface overrides + base node material hex colors.
+ * Keeps explicit `wall.metadata.surfacePlan` colors separate from default wall material fallbacks
+ * so default wall materials never shadow room-specific `zone.metadata.surfacePlan.wallColorHex`.
  */
 export function resolveBlueprintWallPlan(
   nodes: Readonly<Record<string, SceneNodeLike>>,
@@ -674,18 +720,19 @@ export function resolveBlueprintWallPlan(
   const raw = nodes[wall.id]
   const meta = asRecord(raw?.metadata)
   const explicit = asRecord(meta?.surfacePlan) as BlueprintWallSurfacePlan | null
-  const extHex = explicit?.exteriorColorHex ?? extractMaterialColorHex(raw, 'exteriorMaterial')
-  const intHex = explicit?.interiorColorHex ?? extractMaterialColorHex(raw, 'interiorMaterial')
+  const matExtHex = extractMaterialColorHex(raw, 'exteriorMaterial')
+  const matIntHex = extractMaterialColorHex(raw, 'interiorMaterial')
   return {
     ...(explicit ?? {}),
-    ...(extHex ? { exteriorColorHex: extHex } : {}),
-    ...(intHex ? { interiorColorHex: intHex } : {}),
+    ...(matExtHex ? { materialExteriorColorHex: matExtHex } : {}),
+    ...(matIntHex ? { materialInteriorColorHex: matIntHex } : {}),
   }
 }
 
 /**
  * Extract per-roof-segment blueprint surface overrides from `roof-segment.metadata.surfacePlan`,
  * parent `roof.metadata.surfacePlan`, and segment name keywords (`TPO`, `Standing Seam`, `Shingle`, etc.).
+ * Checks segment name BEFORE parent roof container name so a parent name cannot override a specific child segment.
  */
 export function resolveBlueprintRoofPlan(
   nodes: Readonly<Record<string, SceneNodeLike>>,
@@ -697,8 +744,9 @@ export function resolveBlueprintRoofPlan(
   const rawMeta = asRecord(raw?.metadata)
   const parentSp = asRecord(parentMeta?.surfacePlan) as BlueprintRoofSurfacePlan | null
   const segSp = asRecord(rawMeta?.surfacePlan) as BlueprintRoofSurfacePlan | null
-  const nameHint = [raw?.name, parent?.name].filter((s): s is string => typeof s === 'string').join(' ')
-  const parsedFromName = nameHint ? parseRoofingKindFromText(nameHint) : undefined
+  const segParsed = typeof raw?.name === 'string' ? parseRoofingKindFromText(raw.name) : undefined
+  const parentParsed = typeof parent?.name === 'string' ? parseRoofingKindFromText(parent.name) : undefined
+  const parsedFromName = segParsed ?? parentParsed
   const colorHex = segSp?.colorHex ?? parentSp?.colorHex ?? extractMaterialColorHex(raw, 'topMaterial')
 
   return {
@@ -728,7 +776,7 @@ export function detectRoomPlumbingFixtures(
 
   for (const n of Object.values(nodes)) {
     if (n.type !== 'plumbing:fixture' || n.visible === false) continue
-    if (room.levelId && n.parentId && n.parentId !== room.levelId) continue
+    if (room.levelId && !belongsToLevel(nodes, n, room.levelId)) continue
 
     let inside = false
     if (Array.isArray(n.position) && n.position.length >= 3) {
@@ -767,7 +815,7 @@ export function detectRoomPlumbingFixtures(
 /**
  * Resolve a room's merged blueprint surface plan by combining:
  *   1. `zone.metadata.finishSpec` natural-language parsing (`@kruschdev/pascal-plugin-blueprints`)
- *   2. Explicit `zone.metadata.surfacePlan` overrides (highest priority)
+ *   2. Explicit `zone.metadata.surfacePlan` overrides (highest priority, incl. `hasShower`/`hasTub`)
  *   3. Live cross-trade `plumbing:fixture` evidence (prevents phantom showers in powder rooms & picks tub vs shower surround)
  */
 export function resolveBlueprintRoomPlan(
@@ -789,15 +837,19 @@ export function resolveBlueprintRoomPlan(
     countertops: explicitPlan?.countertops ?? parsedFromFinish.countertops,
   }
 
-  // Resolve wet surround area kind deterministically for bathrooms
-  let wetSurroundAreaKind = merged.wetSurroundAreaKind
+  // Resolve wet surround area kind deterministically for bathrooms.
+  // Explicit `surfacePlan.wetSurroundAreaKind` wins first, followed by explicit `hasShower`/`hasTub`,
+  // then prose-inferred `parsedFromFinish.wetSurroundAreaKind`, then live plumbing fixture evidence.
+  let wetSurroundAreaKind = explicitPlan?.wetSurroundAreaKind
   if (room.roomKind === 'bathroom' && !wetSurroundAreaKind) {
-    if (merged.hasShower === true) {
+    if (explicitPlan?.hasShower === true) {
       wetSurroundAreaKind = 'shower-surround'
-    } else if (merged.hasTub === true) {
+    } else if (explicitPlan?.hasTub === true) {
       wetSurroundAreaKind = 'tub-surround'
-    } else if (merged.hasShower === false && merged.hasTub === false) {
+    } else if (explicitPlan?.hasShower === false && explicitPlan?.hasTub === false) {
       wetSurroundAreaKind = 'none'
+    } else if (parsedFromFinish.wetSurroundAreaKind) {
+      wetSurroundAreaKind = parsedFromFinish.wetSurroundAreaKind
     } else if (isPowderOrHalfBathName(room.name)) {
       wetSurroundAreaKind = 'none'
     } else if (fixtures.totalFixtures > 0) {

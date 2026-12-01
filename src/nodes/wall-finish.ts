@@ -193,6 +193,7 @@ export const SurfacesWallFinishNode = BaseNode.extend({
   tileSize: TileSizeEnum.optional(),
   tileAreaKind: TileAreaEnum.optional(),
   groutKind: z.enum(['sanded', 'unsanded', 'epoxy']).optional(),
+  includeBackerBoard: z.boolean().optional(),
   includeWaterproofing: z.boolean().optional(),
   panelingKind: WallPanelingKindEnum.optional(),
   plasterKind: PlasterKindEnum.optional(),
