@@ -4,7 +4,20 @@
  * Pure Three.js + domain types: zero React, `@pascal-app/editor`, `@pascal-app/viewer`, or `next`.
  */
 
-import { BoxGeometry, ConeGeometry, ExtrudeGeometry, Group, Mesh, Path, Shape } from 'three'
+import {
+  BoxGeometry,
+  BufferGeometry,
+  ConeGeometry,
+  ExtrudeGeometry,
+  Float32BufferAttribute,
+  Group,
+  LineBasicMaterial,
+  LineSegments,
+  Mesh,
+  Path,
+  Shape,
+} from 'three'
+import { type SiteGradeSpec, sampleSiteGradeElevation, sampleWallGradeProfile } from '../surfaces/site-grade'
 import {
   type CeilingSystemKind,
   type CounterEdgeProfile,
@@ -23,6 +36,7 @@ import {
   type TileMaterialKind,
   type TrimPackageKind,
   type Vec2,
+  type WallGradeProfilePoint,
   type WallPanelingKind,
 } from '../surfaces/tables'
 import { createSurfacesMaterialPool } from './materials'
@@ -59,6 +73,8 @@ export type WallSurfaceCadParams = {
   readonly panelingKind?: WallPanelingKind
   readonly plasterKind?: PlasterKind
   readonly trimPackage?: TrimPackageKind
+  /** Optional sloped or stepped bottom grade contour along wall distance `u` (meters). */
+  readonly gradeProfile?: readonly WallGradeProfilePoint[]
 }
 
 type WallRectHole = { u0: number; u1: number; y0: number; y1: number }
@@ -143,28 +159,57 @@ function createPunchedWallSkinGeometry(
   heightM: number,
   skinT: number,
   openings?: readonly WallOpeningHole[],
+  gradeProfile?: readonly WallGradeProfilePoint[],
 ): ExtrudeGeometry | BoxGeometry {
   const validHoles = resolveDisjointWallHoles(lenM, heightM, openings)
-  if (validHoles.length === 0) {
+  const hasGradeProfile = Array.isArray(gradeProfile) && gradeProfile.length >= 2
+  if (validHoles.length === 0 && !hasGradeProfile) {
     return applyWorldMeterBoxUvs(new BoxGeometry(lenM, heightM, skinT), lenM, heightM, skinT)
   }
 
   const shape = new Shape()
-  shape.moveTo(-lenM / 2, 0)
-  shape.lineTo(lenM / 2, 0)
-  shape.lineTo(lenM / 2, heightM)
-  shape.lineTo(-lenM / 2, heightM)
-  shape.closePath()
+  if (hasGradeProfile) {
+    const stations = new Set<number>([0, lenM])
+    for (const pt of gradeProfile!) {
+      if (Number.isFinite(pt.u) && pt.u > 0.01 && pt.u < lenM - 0.01) {
+        stations.add(pt.u)
+      }
+    }
+    const sortedU = [...stations].sort((a, b) => a - b)
+    for (let i = 0; i < sortedU.length; i++) {
+      const u = sortedU[i]!
+      const by = Math.max(-4.0, Math.min(heightM - 0.15, sampleWallGradeProfile(lenM, gradeProfile, u)))
+      if (i === 0) shape.moveTo(u - lenM / 2, by)
+      else shape.lineTo(u - lenM / 2, by)
+    }
+    shape.lineTo(lenM / 2, heightM)
+    shape.lineTo(-lenM / 2, heightM)
+    shape.closePath()
+  } else {
+    shape.moveTo(-lenM / 2, 0)
+    shape.lineTo(lenM / 2, 0)
+    shape.lineTo(lenM / 2, heightM)
+    shape.lineTo(-lenM / 2, heightM)
+    shape.closePath()
+  }
 
   for (const h of validHoles) {
+    const minLocalBottom = hasGradeProfile
+      ? Math.max(
+          sampleWallGradeProfile(lenM, gradeProfile, h.u0),
+          sampleWallGradeProfile(lenM, gradeProfile, h.u1),
+        ) + 0.02
+      : 0.02
+    const y0 = Math.max(h.y0, minLocalBottom)
+    if (h.y1 - y0 < 0.15) continue
     const hole = new Path()
     const x0 = h.u0 - lenM / 2
     const x1 = h.u1 - lenM / 2
     // Clockwise winding for interior hole cutouts
-    hole.moveTo(x0, h.y0)
+    hole.moveTo(x0, y0)
     hole.lineTo(x0, h.y1)
     hole.lineTo(x1, h.y1)
-    hole.lineTo(x1, h.y0)
+    hole.lineTo(x1, y0)
     hole.closePath()
     shape.holes.push(hole)
   }
@@ -329,7 +374,7 @@ export function buildWallSurfaceCad(params: WallSurfaceCadParams): Group {
                   ? pool.paintFor(params.colorHex, params.paintFinish ?? 'eggshell')
                   : pool.drywallFor(params.drywallBoard ?? 'standard-1/2')
 
-  const skinGeo = createPunchedWallSkinGeometry(lenM, heightM, skinT, params.openings)
+  const skinGeo = createPunchedWallSkinGeometry(lenM, heightM, skinT, params.openings, params.gradeProfile)
   const skinPosY = skinGeo instanceof BoxGeometry ? heightM / 2 : 0
   for (const sgn of signs) {
     const zOffset = sgn * (wallHalfT + skinT / 2 + 0.002)
@@ -893,5 +938,205 @@ export function buildAssemblyCutawayCad(params: AssemblyCutawayParams): Group {
     group.add(mesh)
     z += l.depth + 0.002
   }
+  return group
+}
+
+export type SiteGradeCadParams = SiteGradeSpec & {
+  readonly colorHex?: string
+  readonly gridResolutionM?: number
+  readonly includeSkirt?: boolean
+  readonly showContours?: boolean
+  readonly contourIntervalM?: number
+}
+
+function pointInSimplePolygon2D(x: number, z: number, poly: readonly Vec2[]): boolean {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i]![0]
+    const zi = poly[i]![1]
+    const xj = poly[j]![0]
+    const zj = poly[j]![1]
+    const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
+/**
+ * Pure Three.js 3D contoured sloped site-grade mesh builder (`buildSiteGradeCad`).
+ * Generates a subdivided terrain surface following `slopeProfile` / `slopePct` / `elevationPoints` / `flatPads`,
+ * a solid architectural earth-cut perimeter skirt down to `baseDatumY`, and optional topographic contour lines.
+ */
+export function buildSiteGradeCad(params: SiteGradeCadParams): Group {
+  const pool = createSurfacesMaterialPool()
+  const group = new Group()
+  group.name = 'surfaces-site-grade-cad'
+
+  const poly = params.polygon
+  if (!Array.isArray(poly) || poly.length < 3) return group
+
+  const minX = Math.min(...poly.map((p) => safeNum(p[0], 0)))
+  const maxX = Math.max(...poly.map((p) => safeNum(p[0], 0)))
+  const minZ = Math.min(...poly.map((p) => safeNum(p[1], 0)))
+  const maxZ = Math.max(...poly.map((p) => safeNum(p[1], 0)))
+  const spanX = Math.max(0.5, maxX - minX)
+  const spanZ = Math.max(0.5, maxZ - minZ)
+
+  const res = safeNum(params.gridResolutionM, 0.85, 0.35, 3.0)
+  const nx = Math.max(2, Math.min(72, Math.ceil(spanX / res)))
+  const nz = Math.max(2, Math.min(72, Math.ceil(spanZ / res)))
+  const stepX = spanX / nx
+  const stepZ = spanZ / nz
+
+  // Pre-sample grid elevations
+  const gridY: number[][] = []
+  let minY = Infinity
+  let maxY = -Infinity
+  for (let ix = 0; ix <= nx; ix++) {
+    const col: number[] = []
+    const x = minX + ix * stepX
+    for (let iz = 0; iz <= nz; iz++) {
+      const z = minZ + iz * stepZ
+      const y = sampleSiteGradeElevation(params, x, z)
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+      col.push(y)
+    }
+    gridY.push(col)
+  }
+
+  // Emit upward-facing (+Y normal) triangles for all cells inside the site polygon
+  const positions: number[] = []
+  const uvs: number[] = []
+  const contourSegs: number[] = []
+  const showContours = params.showContours === true
+  const contourStep = safeNum(params.contourIntervalM, 0.6096, 0.15, 5.0)
+  const contourLevels: number[] = []
+  if (showContours && Number.isFinite(minY) && Number.isFinite(maxY) && maxY - minY >= contourStep * 0.5) {
+    const firstLvl = Math.ceil(minY / contourStep) * contourStep
+    for (let lv = firstLvl; lv <= maxY - 0.02; lv += contourStep) {
+      contourLevels.push(lv)
+    }
+  }
+
+  const emitContourForTri = (
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number,
+  ) => {
+    const tMin = Math.min(ay, by, cy)
+    const tMax = Math.max(ay, by, cy)
+    for (const lv of contourLevels) {
+      if (lv <= tMin || lv >= tMax) continue
+      const hits: Array<[number, number, number]> = []
+      const edges: Array<[number, number, number, number, number, number]> = [
+        [ax, ay, az, bx, by, bz],
+        [bx, by, bz, cx, cy, cz],
+        [cx, cy, cz, ax, ay, az],
+      ]
+      for (const [x0, y0, z0, x1, y1, z1] of edges) {
+        if ((y0 < lv && y1 >= lv) || (y1 < lv && y0 >= lv)) {
+          const denom = y1 - y0
+          if (Math.abs(denom) > 1e-6) {
+            const t = (lv - y0) / denom
+            hits.push([x0 + (x1 - x0) * t, lv + 0.015, z0 + (z1 - z0) * t])
+          }
+        }
+      }
+      if (hits.length >= 2) {
+        contourSegs.push(hits[0]![0], hits[0]![1], hits[0]![2], hits[1]![0], hits[1]![1], hits[1]![2])
+      }
+    }
+  }
+
+  for (let ix = 0; ix < nx; ix++) {
+    const x0 = minX + ix * stepX
+    const x1 = minX + (ix + 1) * stepX
+    for (let iz = 0; iz < nz; iz++) {
+      const z0 = minZ + iz * stepZ
+      const z1 = minZ + (iz + 1) * stepZ
+      const cx = (x0 + x1) / 2
+      const cz = (z0 + z1) / 2
+      if (!pointInSimplePolygon2D(cx, cz, poly)) continue
+
+      const y00 = gridY[ix]![iz]!
+      const y10 = gridY[ix + 1]![iz]!
+      const y01 = gridY[ix]![iz + 1]!
+      const y11 = gridY[ix + 1]![iz + 1]!
+
+      // Triangle 1: (v00, v01, v10) -> +Y normal
+      positions.push(x0, y00, z0, x0, y01, z1, x1, y10, z0)
+      uvs.push(x0 * 0.25, z0 * 0.25, x0 * 0.25, z1 * 0.25, x1 * 0.25, z0 * 0.25)
+      // Triangle 2: (v10, v01, v11) -> +Y normal
+      positions.push(x1, y10, z0, x0, y01, z1, x1, y11, z1)
+      uvs.push(x1 * 0.25, z0 * 0.25, x0 * 0.25, z1 * 0.25, x1 * 0.25, z1 * 0.25)
+
+      if (contourLevels.length > 0) {
+        emitContourForTri(x0, y00, z0, x0, y01, z1, x1, y10, z0)
+        emitContourForTri(x1, y10, z0, x0, y01, z1, x1, y11, z1)
+      }
+    }
+  }
+
+  if (positions.length > 0) {
+    const topGeo = new BufferGeometry()
+    topGeo.setAttribute('position', new Float32BufferAttribute(positions, 3))
+    topGeo.setAttribute('uv', new Float32BufferAttribute(uvs, 2))
+    topGeo.computeVertexNormals()
+    const topMat = pool.siteGradeFor(params.surfaceKind ?? 'native-hillside', params.colorHex)
+    const topMesh = new Mesh(topGeo, topMat)
+    topMesh.name = 'site-grade-terrain-top'
+    topMesh.receiveShadow = true
+    group.add(topMesh)
+  }
+
+  // Watertight architectural earth-cut side skirt around the polygon perimeter down to baseDatumY
+  if (params.includeSkirt !== false) {
+    const baseY = safeNum(params.baseDatumY, Math.min(-0.6, minY - 0.5))
+    const skirtPos: number[] = []
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i]!
+      const b = poly[(i + 1) % poly.length]!
+      const segLen = Math.hypot(b[0] - a[0], b[1] - a[1])
+      const subDiv = Math.max(1, Math.min(80, Math.ceil(segLen / res)))
+      for (let s = 0; s < subDiv; s++) {
+        const t0 = s / subDiv
+        const t1 = (s + 1) / subDiv
+        const x0 = a[0] + (b[0] - a[0]) * t0
+        const z0 = a[1] + (b[1] - a[1]) * t0
+        const x1 = a[0] + (b[0] - a[0]) * t1
+        const z1 = a[1] + (b[1] - a[1]) * t1
+        const y0 = Math.max(baseY, sampleSiteGradeElevation(params, x0, z0))
+        const y1 = Math.max(baseY, sampleSiteGradeElevation(params, x1, z1))
+        skirtPos.push(x0, y0, z0, x0, baseY, z0, x1, y1, z1)
+        skirtPos.push(x1, y1, z1, x0, baseY, z0, x1, baseY, z1)
+      }
+    }
+    if (skirtPos.length > 0) {
+      const skirtGeo = new BufferGeometry()
+      skirtGeo.setAttribute('position', new Float32BufferAttribute(skirtPos, 3))
+      skirtGeo.computeVertexNormals()
+      const skirtMesh = new Mesh(skirtGeo, pool.earthCutSkirt())
+      skirtMesh.name = 'site-grade-earth-skirt'
+      skirtMesh.receiveShadow = true
+      group.add(skirtMesh)
+    }
+  }
+
+  if (contourSegs.length > 0) {
+    const cGeo = new BufferGeometry()
+    cGeo.setAttribute('position', new Float32BufferAttribute(contourSegs, 3))
+    const cMat = new LineBasicMaterial({ color: '#d6e3c2', transparent: true, opacity: 0.45 })
+    const lines = new LineSegments(cGeo, cMat)
+    lines.name = 'site-grade-contours'
+    group.add(lines)
+  }
+
   return group
 }

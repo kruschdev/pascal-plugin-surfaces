@@ -34,6 +34,7 @@ import {
   evaluateSurfaceJob,
   getSurfaceRecipe,
 } from './recipes'
+import { computeSiteGradeMetrics, type SiteGradeSpec } from './site-grade'
 import {
   type CeilingSystemKind,
   type ClimateZone,
@@ -141,11 +142,26 @@ export type EvaluatedNodeJob = {
   readonly job: EvaluatedSurfaceJob
 }
 
+export type SiteGradeScheduleRow = {
+  readonly nodeId: string
+  readonly name: string
+  readonly surfaceKind: string
+  readonly planAreaSqft: number
+  readonly slopedAreaSqft: number
+  readonly minElevationM: number
+  readonly maxElevationM: number
+  readonly effectiveSlopePct: number
+  readonly maxLocalSlopePct: number
+  readonly earthVolumeCuYd: number
+  readonly totalUsd: number
+}
+
 export type SurfacesSchedule = {
   readonly climateZone: ClimateZone
   readonly roomSchedule: readonly RoomFinishScheduleRow[]
   readonly counterSchedule: readonly CounterSlabScheduleRow[]
   readonly roofSchedule: readonly RoofTakeoffScheduleRow[]
+  readonly siteGradeSchedule: readonly SiteGradeScheduleRow[]
   readonly insulationSummary: InsulationEnvelopeSummary
   readonly evaluatedJobs: readonly EvaluatedNodeJob[]
   readonly summary: {
@@ -154,6 +170,7 @@ export type SurfacesSchedule = {
     readonly totalFloorSqft: number
     readonly totalRoofPitchedSqft: number
     readonly totalCounterSlabSqft: number
+    readonly totalSiteGradeSqft: number
     readonly totalJobCount: number
   }
 }
@@ -1222,11 +1239,45 @@ export function buildSurfacesSchedule(
       }
     })
 
+  const siteGradeSchedule: SiteGradeScheduleRow[] = []
+  let totalSiteGradeSqft = 0
+  for (const n of all) {
+    if (n.type !== 'surfaces:site-grade' || !Array.isArray(n.polygon) || n.polygon.length < 3) continue
+    const surfaceKind = String(n.surfaceKind ?? 'native-hillside') as SiteGradeSpec['surfaceKind']
+    const m = computeSiteGradeMetrics({
+      polygon: n.polygon as unknown as readonly (readonly [number, number])[],
+      surfaceKind,
+      slopeAxis: n.slopeAxis === 'x' ? 'x' : 'z',
+      slopeProfile: Array.isArray(n.slopeProfile) ? (n.slopeProfile as SiteGradeSpec['slopeProfile']) : undefined,
+      slopePct: typeof n.slopePct === 'number' ? n.slopePct : undefined,
+      slopeDirectionDeg: typeof n.slopeDirectionDeg === 'number' ? n.slopeDirectionDeg : undefined,
+      originElevationY: typeof n.originElevationY === 'number' ? n.originElevationY : 0,
+      elevationPoints: Array.isArray(n.elevationPoints) ? (n.elevationPoints as SiteGradeSpec['elevationPoints']) : undefined,
+      flatPads: Array.isArray(n.flatPads) ? (n.flatPads as SiteGradeSpec['flatPads']) : undefined,
+      baseDatumY: typeof n.baseDatumY === 'number' ? n.baseDatumY : -1.0,
+    })
+    totalSiteGradeSqft += m.slopedAreaSqft
+    siteGradeSchedule.push({
+      nodeId: n.id,
+      name: String(n.name ?? 'Sloped Site Grade'),
+      surfaceKind: String(surfaceKind ?? 'native-hillside'),
+      planAreaSqft: m.planAreaSqft,
+      slopedAreaSqft: m.slopedAreaSqft,
+      minElevationM: m.minElevationM,
+      maxElevationM: m.maxElevationM,
+      effectiveSlopePct: m.effectiveSlopePct,
+      maxLocalSlopePct: m.maxLocalSlopePct,
+      earthVolumeCuYd: m.earthVolumeCuYd,
+      totalUsd: m.estimatedCostUsd,
+    })
+  }
+
   return {
     climateZone,
     roomSchedule,
     counterSchedule,
     roofSchedule,
+    siteGradeSchedule,
     insulationSummary: {
       climateZone,
       enabled: includeInsulation,
@@ -1246,6 +1297,7 @@ export function buildSurfacesSchedule(
       totalFloorSqft: round2(totalFloorSqft > 0 ? totalFloorSqft : anatomy.totalConditionedFloorSqft),
       totalRoofPitchedSqft: round2(totalRoofPitchedSqft > 0 ? totalRoofPitchedSqft : anatomy.totalRoofPitchedSqft),
       totalCounterSlabSqft: round2(totalCounterSlabSqft),
+      totalSiteGradeSqft: round2(totalSiteGradeSqft),
       totalJobCount: evaluatedJobs.length,
     },
   }

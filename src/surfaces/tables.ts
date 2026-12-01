@@ -640,6 +640,66 @@ export const DOMAIN_COLORS: Readonly<Record<SurfaceDomain, string>> = {
   trim: '#475569',
 }
 
+export const SITE_GRADE_SURFACE_KINDS = [
+  'native-hillside',
+  'turf-lawn',
+  'decomposed-granite',
+  'gravel-drainage',
+  'concrete-swale',
+  'topcast-driveway',
+  'mulch-planter',
+  'exposed-earth-cut',
+] as const
+
+export type SiteGradeSurfaceKind = (typeof SITE_GRADE_SURFACE_KINDS)[number]
+
+export type GradeSlopeProfilePoint = {
+  readonly axisCoord: number
+  readonly elevationY: number
+}
+
+export type GradeElevationPoint = {
+  readonly x: number
+  readonly z: number
+  readonly elevationY: number
+}
+
+export type SiteGradeFlatPad = {
+  readonly minX: number
+  readonly maxX: number
+  readonly minZ: number
+  readonly maxZ: number
+  readonly elevationY: number
+  readonly blendM?: number
+}
+
+export type WallGradeProfilePoint = {
+  readonly u: number
+  readonly bottomYM: number
+}
+
+export const SITE_GRADE_UNIT_COST_USD_PER_SQFT: Readonly<Record<SiteGradeSurfaceKind, number>> = {
+  'native-hillside': 3.5,
+  'turf-lawn': 2.75,
+  'decomposed-granite': 4.5,
+  'gravel-drainage': 4.25,
+  'concrete-swale': 14.5,
+  'topcast-driveway': 16.0,
+  'mulch-planter': 2.25,
+  'exposed-earth-cut': 1.75,
+}
+
+export const SITE_GRADE_IS_IMPERVIOUS: Readonly<Record<SiteGradeSurfaceKind, boolean>> = {
+  'native-hillside': false,
+  'turf-lawn': false,
+  'decomposed-granite': false,
+  'gravel-drainage': false,
+  'concrete-swale': true,
+  'topcast-driveway': true,
+  'mulch-planter': false,
+  'exposed-earth-cut': false,
+}
+
 /**
  * RFC-4180 CSV string cell escaper with Excel/Sheets formula-injection protection.
  * Neutralizes leading `=`, `+`, `-`, `@`, `\t`, `\r` characters on string values.

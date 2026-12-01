@@ -205,6 +205,8 @@ export const surfacesAgentTools: PluginAgentTools = {
           .optional(),
         includeWeepScreed: z.boolean().optional(),
         gradeClearanceIn: z.number().min(0).max(24).optional(),
+        gradeProfile: z.array(z.object({ u: z.number(), bottomYM: z.number() })).optional(),
+        isRetainingWall: z.boolean().optional(),
         tileMaterial: TileMaterial.optional(),
         tileSize: z.enum(['12x12', '12x24', '18x18', '24x24', '6x24-plank', '8x48-plank', 'subway-3x6', 'subway-4x12', 'hex-1', 'hex-2', 'penny', 'mosaic-1x1', 'mosaic-2x2']).optional(),
         tileAreaKind: z.enum(['floor', 'shower-surround', 'tub-surround', 'shower-floor', 'backsplash', 'niche', 'accent-wall', 'hearth', 'pool-waterline']).optional(),
@@ -340,6 +342,58 @@ export const surfacesAgentTools: PluginAgentTools = {
         rules: z.array(MaterialRuleInput).min(1),
       },
       annotations: { destructiveHint: false, idempotentHint: true },
+    },
+    {
+      name: 'surfaces_place_site_grade',
+      title: 'Place sloped site grade, contoured hillside terrain, drainage swale, or sloped driveway',
+      description:
+        'Create a 3D contoured surfaces:site-grade mesh from a lot/region polygon and either elevation contour stations (slopeProfile along slopeAxis), uniform slopePct + slopeDirectionDeg, local spot elevations, and/or flat building pad cutouts. Evaluates sloped area, earth volume (cu yd), and IRC R401.3 drainage compliance.',
+      runsIn: 'operation',
+      input: {
+        levelId: z.string().optional(),
+        name: z.string().optional(),
+        polygon: z.array(Vec2).min(3),
+        surfaceKind: z
+          .enum([
+            'native-hillside',
+            'turf-lawn',
+            'decomposed-granite',
+            'gravel-drainage',
+            'concrete-swale',
+            'topcast-driveway',
+            'mulch-planter',
+            'exposed-earth-cut',
+          ])
+          .default('native-hillside'),
+        colorHex: z.string().optional(),
+        slopeAxis: z.enum(['z', 'x']).default('z'),
+        slopeProfile: z.array(z.object({ axisCoord: z.number(), elevationY: z.number() })).optional(),
+        slopePct: z.number().min(-100).max(100).default(5),
+        slopeDirectionDeg: z.number().min(-180).max(360).default(-90),
+        originElevationY: z.number().default(0),
+        elevationPoints: z.array(z.object({ x: z.number(), z: z.number(), elevationY: z.number() })).optional(),
+        flatPads: z
+          .array(
+            z.object({
+              minX: z.number(),
+              maxX: z.number(),
+              minZ: z.number(),
+              maxZ: z.number(),
+              elevationY: z.number(),
+              blendM: z.number().min(0.05).max(10).default(0.75),
+            }),
+          )
+          .optional(),
+        baseDatumY: z.number().default(-1.0),
+        gridResolutionM: z.number().min(0.35).max(3.0).default(0.85),
+        includeSkirt: z.boolean().default(true),
+        showContours: z.boolean().default(false),
+        contourIntervalM: z.number().min(0.15).max(5.0).default(0.6096),
+        drainageAwayFromFoundation: z.boolean().default(true),
+        hasApprovedSwale: z.boolean().default(false),
+        hasRetainingWall: z.boolean().default(false),
+      },
+      annotations: { destructiveHint: false, idempotentHint: false },
     },
     {
       name: 'surfaces_generate_schedule',

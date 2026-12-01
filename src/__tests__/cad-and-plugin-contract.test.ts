@@ -66,14 +66,14 @@ describe('3D CAD Builders, Plugin API v1 Contract & MCP Agent Operations', () =>
     expect(SurfacesAssemblyNode.parse({}).type).toBe('surfaces:assembly')
   })
 
-  test('Plugin API v1 manifest, UI extensions & 8 MCP agent tools/operations align 1:1', () => {
+  test('Plugin API v1 manifest, UI extensions & 9 MCP agent tools/operations align 1:1', () => {
     expect(surfacesPlugin.id).toBe(SURFACES_PLUGIN_ID)
     expect(surfacesPlugin.apiVersion).toBe(1)
-    expect(surfacesPlugin.nodes?.length).toBe(5)
-    expect(surfacesRenderPlugin.nodes?.length).toBe(5)
+    expect(surfacesPlugin.nodes?.length).toBe(6)
+    expect(surfacesRenderPlugin.nodes?.length).toBe(6)
     expect(surfacesHostPanel.pluginId).toBe(SURFACES_PLUGIN_ID)
     expect(surfacesScheduleView.pluginId).toBe(SURFACES_PLUGIN_ID)
-    expect(surfacesAgentTools.tools.length).toBe(8)
+    expect(surfacesAgentTools.tools.length).toBe(9)
 
     for (const t of surfacesAgentTools.tools) {
       expect(typeof (surfacesAgentOperations as Record<string, unknown>)[t.name]).toBe('function')

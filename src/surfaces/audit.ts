@@ -10,6 +10,7 @@
 import { type DeclarativeRule, validateRuleTable } from '@kruschdev/pascal-mep-kernel/rules'
 import { isPowderOrHalfBathName } from './blueprint-resolver'
 import { extractBuildingSurfaceAnatomy } from './geometry'
+import { computeSiteGradeMetrics, type SiteGradeSpec } from './site-grade'
 import {
   CLIMATE_ZONE_SPECS,
   type ClimateZone,
@@ -20,7 +21,9 @@ import {
   type InsulationKind,
   type PaintFinish,
   type RoomKind,
+  SITE_GRADE_IS_IMPERVIOUS,
   type SceneNodeLike,
+  type SiteGradeSurfaceKind,
   type TileAreaKind,
   WET_TILE_AREAS,
   riseOver12FromDeg,
@@ -691,6 +694,79 @@ export function auditSceneSurfaces(
       `Scene has ${anatomy.crossTrade.plumbingVentStackCount} plumbing vent run(s) but only ${totalPipeBoots} roof pipe boot(s).`,
       roofNodes.map((r) => r.id),
     )
+  }
+
+  // 6. Site Grading & Sloped Drainage checks (IRC R401.3)
+  const siteGradeNodes = all.filter((n) => n.type === 'surfaces:site-grade')
+  for (const n of siteGradeNodes) {
+    if (!Array.isArray(n.polygon) || n.polygon.length < 3) continue
+    const surfaceKind = String(n.surfaceKind ?? 'native-hillside') as SiteGradeSurfaceKind
+    const isImpervious = SITE_GRADE_IS_IMPERVIOUS[surfaceKind] ?? false
+    const minReqPct = isImpervious ? 2 : 5
+    const metrics = computeSiteGradeMetrics({
+      polygon: n.polygon as unknown as readonly (readonly [number, number])[],
+      surfaceKind,
+      slopeAxis: n.slopeAxis === 'x' ? 'x' : 'z',
+      slopeProfile: Array.isArray(n.slopeProfile) ? (n.slopeProfile as SiteGradeSpec['slopeProfile']) : undefined,
+      slopePct: typeof n.slopePct === 'number' ? n.slopePct : undefined,
+      slopeDirectionDeg: typeof n.slopeDirectionDeg === 'number' ? n.slopeDirectionDeg : undefined,
+      originElevationY: typeof n.originElevationY === 'number' ? n.originElevationY : 0,
+      elevationPoints: Array.isArray(n.elevationPoints) ? (n.elevationPoints as SiteGradeSpec['elevationPoints']) : undefined,
+      flatPads: Array.isArray(n.flatPads) ? (n.flatPads as SiteGradeSpec['flatPads']) : undefined,
+      baseDatumY: typeof n.baseDatumY === 'number' ? n.baseDatumY : -1.0,
+    })
+
+    if (n.drainageAwayFromFoundation === false) {
+      push(
+        'SRF-IRC-R401-3-NEGATIVE-DRAINAGE',
+        'error',
+        'IRC R401.3',
+        `Site grade "${String(n.name ?? n.id)}" drains toward building foundation`,
+        'Surface drainage must fall away from foundation walls or discharge into an approved swale / retaining drain.',
+        [n.id],
+      )
+    } else if (metrics.effectiveSlopePct < minReqPct && n.hasApprovedSwale !== true) {
+      push(
+        'SRF-IRC-R401-3-MIN-DRAINAGE-SLOPE',
+        'warning',
+        'IRC R401.3',
+        `Site grade "${String(n.name ?? n.id)}" slope ${metrics.effectiveSlopePct}% below IRC R401.3 ${minReqPct}% minimum`,
+        isImpervious
+          ? 'Impervious concrete swales/driveways require >= 2% (1/4" per ft) minimum positive drainage slope.'
+          : 'Unpaved soil/hillside grades require >= 5% (6" fall in first 10 ft) away from foundations unless routed to an approved swale.',
+        [n.id],
+      )
+    }
+
+    if (metrics.maxLocalSlopePct > 50 && n.hasRetainingWall !== true) {
+      push(
+        'SRF-IRC-R401-3-STEEP-UNRETAINED',
+        'warning',
+        'IRC R401.3 / IBC 1804',
+        `Site grade "${String(n.name ?? n.id)}" reaches ${metrics.maxLocalSlopePct}% (> 2:1) without retaining wall`,
+        'Slopes steeper than 2H:1V (50%) require an engineered retaining wall or geotechnical slope stabilization.',
+        [n.id],
+      )
+    }
+  }
+
+  // 7. Exterior Wall Sloped Grade Profile clearance check (IRC R703.7.2.1)
+  for (const n of all) {
+    if (n.type !== 'surfaces:wall-finish' || n.side !== 'exterior') continue
+    if (!Array.isArray(n.gradeProfile) || n.gradeProfile.length < 2) continue
+    const clearanceIn = typeof n.gradeClearanceIn === 'number' ? n.gradeClearanceIn : 6
+    const domain = String(n.jobDomain ?? 'siding')
+    const minIn = domain === 'stone-veneer' ? 4 : 6
+    if (clearanceIn < minIn && n.isRetainingWall !== true) {
+      push(
+        'SRF-IRC-R703-SLOPED-GRADE-CLEARANCE',
+        'warning',
+        'IRC R703.7.2.1',
+        `Sloped exterior wall finish "${String(n.name ?? n.id)}" has ${clearanceIn}" grade clearance (< ${minIn}" minimum)`,
+        `Maintain at least ${minIn}" clearance between exterior cladding and sloped earth grade (or mark concrete base as retaining wall).`,
+        [n.id],
+      )
+    }
   }
 
   const errorCount = findings.filter((f) => f.severity === 'error').length

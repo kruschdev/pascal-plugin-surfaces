@@ -30,6 +30,7 @@ import {
   type RoofingKind,
   type SheathingKind,
   type SidingKind,
+  type SiteGradeSurfaceKind,
   type StoneSlabKind,
   type StoneVeneerKind,
   type TileMaterialKind,
@@ -80,6 +81,8 @@ export type SurfacesMaterialPool = {
   readonly plasterFor: (kind: PlasterKind) => MeshStandardMaterial
   readonly ceilingFor: (kind: CeilingSystemKind) => MeshStandardMaterial
   readonly deckingFor: (kind: DeckingKind) => MeshStandardMaterial
+  readonly siteGradeFor: (kind: SiteGradeSurfaceKind, colorHex?: string) => MeshStandardMaterial
+  readonly earthCutSkirt: () => MeshStandardMaterial
   readonly metalFlashing: () => MeshStandardMaterial
   readonly framingStud: () => MeshStandardMaterial
   readonly dispose: () => void
@@ -738,6 +741,30 @@ export function createSurfacesMaterialPool(): SurfacesMaterialPool {
         default:
           return make({ color: '#7c5c43', roughness: 0.64, pattern: 'deck-plank', bumpScale: 0.022 })
       }
+    },
+    siteGradeFor(kind, colorHex) {
+      const override = colorHex?.trim()
+      switch (kind) {
+        case 'turf-lawn':
+          return make({ color: override || '#5b7a46', roughness: 0.94, pattern: 'stucco-grain', bumpScale: 0.018 })
+        case 'decomposed-granite':
+          return make({ color: override || '#b8a890', roughness: 0.92, pattern: 'stucco-grain', bumpScale: 0.022 })
+        case 'gravel-drainage':
+          return make({ color: override || '#8f9296', roughness: 0.90, pattern: 'stucco-grain', bumpScale: 0.028 })
+        case 'concrete-swale':
+          return make({ color: override || '#b2b0aa', roughness: 0.84, pattern: 'plaster-mottle', bumpScale: 0.010 })
+        case 'topcast-driveway':
+          return make({ color: override || '#9f9d98', roughness: 0.86, pattern: 'stucco-grain', bumpScale: 0.012 })
+        case 'mulch-planter':
+          return make({ color: override || '#5e4938', roughness: 0.96, pattern: 'stucco-grain', bumpScale: 0.026 })
+        case 'exposed-earth-cut':
+          return make({ color: override || '#7c6b57', roughness: 0.95, pattern: 'stucco-grain', bumpScale: 0.024 })
+        default:
+          return make({ color: override || '#61744c', roughness: 0.94, pattern: 'stucco-grain', bumpScale: 0.020 })
+      }
+    },
+    earthCutSkirt() {
+      return make({ color: '#585046', roughness: 0.96, doubleSided: true })
     },
     metalFlashing() {
       return make({ color: '#94a3b8', roughness: 0.32, metalness: 0.82 })

@@ -4,6 +4,7 @@
  */
 
 export * from './tables'
+export * from './site-grade'
 export * from './catalog'
 export * from './recipes'
 export * from './geometry'

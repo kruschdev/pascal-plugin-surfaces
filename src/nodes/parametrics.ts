@@ -31,6 +31,7 @@ import {
   TileSizeEnum,
 } from './floor-finish'
 import { SoffitFasciaKindEnum, type SurfacesRoofFinishNode } from './roof-finish'
+import { SiteGradeSurfaceKindEnum, type SurfacesSiteGradeNode } from './site-grade'
 import {
   DrywallBoardEnum,
   DrywallTextureEnum,
@@ -213,6 +214,28 @@ export const surfacesCounterSlabParametrics: ParametricDescriptor<SurfacesCounte
         { key: 'hasSupportBrackets', kind: 'boolean', label: 'Concealed Steel Overhang Corbels' },
         { key: 'sealed', kind: 'boolean', label: 'Food-Safe Penetrating Sealer' },
         { key: 'includeBacksplash', kind: 'boolean', label: 'Include 18" Backsplash' },
+      ],
+    },
+  ],
+}
+
+export const surfacesSiteGradeParametrics: ParametricDescriptor<SurfacesSiteGradeNode> = {
+  groups: [
+    {
+      label: 'Site Grade & Hillside Slope (IRC R401.3)',
+      fields: [
+        { key: 'surfaceKind', kind: 'enum', options: [...SiteGradeSurfaceKindEnum.options] },
+        { key: 'slopeAxis', kind: 'enum', options: ['z', 'x'] },
+        { key: 'slopePct', kind: 'number', label: 'Grade Slope (%)', unit: '%', min: -100, max: 100, step: 0.5 },
+        { key: 'slopeDirectionDeg', kind: 'number', label: 'Slope Direction', unit: 'deg', min: -180, max: 360, step: 5 },
+        { key: 'originElevationY', kind: 'number', label: 'Origin Elevation', unit: 'm', min: -20, max: 50, step: 0.1 },
+        { key: 'baseDatumY', kind: 'number', label: 'Earth Skirt Datum', unit: 'm', min: -30, max: 20, step: 0.25 },
+        { key: 'gridResolutionM', kind: 'number', label: 'Mesh Resolution', unit: 'm', min: 0.35, max: 3.0, step: 0.1 },
+        { key: 'includeSkirt', kind: 'boolean', label: 'Render Earth-Cut Skirt' },
+        { key: 'showContours', kind: 'boolean', label: 'Show Topographic Contours' },
+        { key: 'drainageAwayFromFoundation', kind: 'boolean', label: 'Positive Drainage Away from Foundation' },
+        { key: 'hasApprovedSwale', kind: 'boolean', label: 'Approved Swale / Drain Channel' },
+        { key: 'hasRetainingWall', kind: 'boolean', label: 'Engineered Retaining Wall Present' },
       ],
     },
   ],

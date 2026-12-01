@@ -18,9 +18,11 @@ import {
   surfacesCounterSlabParametrics,
   surfacesFloorFinishParametrics,
   surfacesRoofFinishParametrics,
+  surfacesSiteGradeParametrics,
   surfacesWallFinishParametrics,
 } from './nodes/parametrics'
 import { surfacesRoofFinishRenderDefinition } from './nodes/roof-finish'
+import { surfacesSiteGradeRenderDefinition } from './nodes/site-grade'
 import { surfacesWallFinishRenderDefinition } from './nodes/wall-finish'
 import { SURFACES_PLUGIN_ID, SURFACES_SCHEDULE_VIEW_ID, surfacesRenderPlugin } from './render'
 
@@ -34,6 +36,7 @@ export const surfacesInspectorExtensions: InspectorExtension[] = [
       'surfaces:floor-finish',
       'surfaces:roof-finish',
       'surfaces:counter-slab',
+      'surfaces:site-grade',
     ],
     icon: { kind: 'iconify', name: 'lucide:layers' },
     title: 'Surface Materials & Code',
@@ -71,6 +74,12 @@ export const surfacesCounterSlabDefinition: AnyNodeDefinition = {
   parametrics: surfacesCounterSlabParametrics,
 } as unknown as AnyNodeDefinition
 
+export const surfacesSiteGradeDefinition: AnyNodeDefinition = {
+  ...surfacesSiteGradeRenderDefinition,
+  snapProfile: 'item' as const,
+  parametrics: surfacesSiteGradeParametrics,
+} as unknown as AnyNodeDefinition
+
 export const surfacesPlugin: Plugin = {
   ...surfacesRenderPlugin,
   nodes: [
@@ -79,6 +88,7 @@ export const surfacesPlugin: Plugin = {
     surfacesFloorFinishDefinition,
     surfacesRoofFinishDefinition,
     surfacesCounterSlabDefinition,
+    surfacesSiteGradeDefinition,
   ],
   inspectorExtensions: surfacesInspectorExtensions,
 }
@@ -122,6 +132,7 @@ export const surfacesChatExtension: PluginChatExtension = {
     surfaces_apply_floor_finish: () => import('./ui/chat-card'),
     surfaces_apply_roof_finish: () => import('./ui/chat-card'),
     surfaces_place_counter_slab: () => import('./ui/chat-card'),
+    surfaces_place_site_grade: () => import('./ui/chat-card'),
     surfaces_define_recipe: () => import('./ui/chat-card'),
     surfaces_generate_schedule: () => import('./ui/chat-card'),
     surfaces_audit_code: () => import('./ui/chat-card'),
@@ -157,5 +168,6 @@ export {
   SurfacesFloorFinishNode,
   SurfacesRoofFinishNode,
   SurfacesCounterSlabNode,
+  SurfacesSiteGradeNode,
 } from './render'
 export * from './surfaces'

@@ -188,6 +188,10 @@ export const SurfacesWallFinishNode = BaseNode.extend({
   insulationKind: InsulationKindEnum.optional(),
   includeWeepScreed: z.boolean().default(true),
   gradeClearanceIn: z.number().min(0).max(24).default(6),
+  /** Optional sloped/stepped bottom grade contour along wall length `u` (meters). */
+  gradeProfile: z.array(z.object({ u: z.number(), bottomYM: z.number() })).optional(),
+  /** True when the wall base is an engineered concrete retaining wall (exempt from earth-clearance siding rule). */
+  isRetainingWall: z.boolean().optional(),
   // Wall Tile Accent, Paneling, Plaster & Trim
   tileMaterial: TileMaterialEnum.optional(),
   tileSize: TileSizeEnum.optional(),
@@ -245,6 +249,7 @@ export function buildSurfacesWallFinishGeometry(
     panelingKind: node.panelingKind as WallPanelingKind | undefined,
     plasterKind: node.plasterKind as PlasterKind | undefined,
     trimPackage: node.trimPackage as TrimPackageKind | undefined,
+    gradeProfile: node.gradeProfile,
   })
 }
 

@@ -8,6 +8,7 @@ import { surfacesAssemblyRenderDefinition } from './nodes/assembly'
 import { surfacesCounterSlabRenderDefinition } from './nodes/counter-slab'
 import { surfacesFloorFinishRenderDefinition } from './nodes/floor-finish'
 import { surfacesRoofFinishRenderDefinition } from './nodes/roof-finish'
+import { surfacesSiteGradeRenderDefinition } from './nodes/site-grade'
 import { surfacesWallFinishRenderDefinition } from './nodes/wall-finish'
 
 export const SURFACES_PLUGIN_ID = 'krusch:surfaces' as const
@@ -22,6 +23,7 @@ export const surfacesRenderPlugin: Plugin = {
     surfacesFloorFinishRenderDefinition as unknown as AnyNodeDefinition,
     surfacesRoofFinishRenderDefinition as unknown as AnyNodeDefinition,
     surfacesCounterSlabRenderDefinition as unknown as AnyNodeDefinition,
+    surfacesSiteGradeRenderDefinition as unknown as AnyNodeDefinition,
   ],
 }
 
@@ -61,3 +63,10 @@ export {
   buildSurfacesCounterSlabFloorplan,
   getSurfacesCounterSlabPorts,
 } from './nodes/counter-slab'
+export {
+  SurfacesSiteGradeNode,
+  surfacesSiteGradeRenderDefinition,
+  buildSurfacesSiteGradeGeometry,
+  buildSurfacesSiteGradeFloorplan,
+  getSurfacesSiteGradePorts,
+} from './nodes/site-grade'

@@ -13,9 +13,11 @@ import { extractBuildingSurfaceAnatomy } from './surfaces/geometry'
 import { type SurfacesBomResult, buildSurfacesBom, formatSurfacesBomCsv } from './surfaces/pricing'
 import type { MaterialRule, SurfaceJobRecipe } from './surfaces/recipes'
 import { type SurfacesSchedule, buildSurfacesSchedule, formatSurfacesScheduleCsv } from './surfaces/schedule'
+import { type SiteGradeMetrics, type SiteGradeSpec, computeSiteGradeMetrics } from './surfaces/site-grade'
 import {
   type ClimateZone,
   type SceneNodeLike,
+  type SiteGradeSurfaceKind,
   type SurfaceDomain,
   type SurfaceSubstrate,
   type TileAreaKind,
@@ -201,6 +203,8 @@ export const surfacesAgentOperations = {
       includeWeepScreed: typeof input.includeWeepScreed === 'boolean' ? input.includeWeepScreed : true,
       gradeClearanceIn:
         typeof input.gradeClearanceIn === 'number' ? input.gradeClearanceIn : jobDomain === 'stone-veneer' ? 4 : 6,
+      ...(Array.isArray(input.gradeProfile) ? { gradeProfile: input.gradeProfile } : {}),
+      ...(typeof input.isRetainingWall === 'boolean' ? { isRetainingWall: input.isRetainingWall } : {}),
       ...(input.tileMaterial ? { tileMaterial: input.tileMaterial } : {}),
       ...(input.tileSize ? { tileSize: input.tileSize } : {}),
       ...(input.tileAreaKind ? { tileAreaKind: input.tileAreaKind } : {}),
@@ -550,6 +554,96 @@ export const surfacesAgentOperations = {
         scheduleCsv: formatSurfacesScheduleCsv(schedule),
         bomCsv: formatSurfacesBomCsv(bom),
       },
+    }
+  },
+
+  surfaces_place_site_grade: (
+    nodes: SceneNodes,
+    input: {
+      levelId?: string
+      name?: string
+      polygon: Array<[number, number]>
+      surfaceKind?: SiteGradeSurfaceKind
+      colorHex?: string
+      slopeAxis?: 'z' | 'x'
+      slopeProfile?: Array<{ axisCoord: number; elevationY: number }>
+      slopePct?: number
+      slopeDirectionDeg?: number
+      originElevationY?: number
+      elevationPoints?: Array<{ x: number; z: number; elevationY: number }>
+      flatPads?: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; elevationY: number; blendM?: number }>
+      baseDatumY?: number
+      gridResolutionM?: number
+      includeSkirt?: boolean
+      showContours?: boolean
+      contourIntervalM?: number
+      drainageAwayFromFoundation?: boolean
+      hasApprovedSwale?: boolean
+      hasRetainingWall?: boolean
+    },
+    ctx: AgentContext,
+  ): {
+    result: { nodeId: string; name: string; surfaceKind: SiteGradeSurfaceKind; parentId: string; metrics: SiteGradeMetrics }
+    changes: SurfacesOpChanges
+  } => {
+    if (!Array.isArray(input.polygon) || input.polygon.length < 3) {
+      refuse('invalid_polygon', 'surfaces_place_site_grade requires a polygon with at least 3 [x, z] points.')
+    }
+    const siteNode = Object.values(nodes).find((n) => (n as { type?: string }).type === 'site') as { id: string } | undefined
+    const parentId =
+      (input.levelId && nodes[input.levelId] ? input.levelId : null) ??
+      siteNode?.id ??
+      resolveLevelId(nodes, undefined, ctx)
+    if (!parentId) refuse('level_not_found', 'No site or level found in scene to host site grade.')
+
+    const id = deterministicId('srfgrd', nodes)
+    const surfaceKind: SiteGradeSurfaceKind = input.surfaceKind ?? 'native-hillside'
+    const name = input.name ?? `Sloped Site Grade (${surfaceKind})`
+    const spec: SiteGradeSpec = {
+      polygon: input.polygon,
+      surfaceKind,
+      slopeAxis: input.slopeAxis ?? 'z',
+      slopeProfile: input.slopeProfile,
+      slopePct: input.slopePct ?? 5,
+      slopeDirectionDeg: input.slopeDirectionDeg ?? -90,
+      originElevationY: input.originElevationY ?? 0,
+      elevationPoints: input.elevationPoints,
+      flatPads: input.flatPads,
+      baseDatumY: input.baseDatumY ?? -1.0,
+    }
+    const metrics = computeSiteGradeMetrics(spec)
+
+    const node = {
+      object: 'node',
+      id,
+      type: 'surfaces:site-grade',
+      name,
+      parentId,
+      visible: true,
+      metadata: {},
+      polygon: input.polygon,
+      surfaceKind,
+      ...(input.colorHex ? { colorHex: input.colorHex } : {}),
+      slopeAxis: spec.slopeAxis,
+      ...(input.slopeProfile ? { slopeProfile: input.slopeProfile } : {}),
+      slopePct: spec.slopePct,
+      slopeDirectionDeg: spec.slopeDirectionDeg,
+      originElevationY: spec.originElevationY,
+      ...(input.elevationPoints ? { elevationPoints: input.elevationPoints } : {}),
+      ...(input.flatPads ? { flatPads: input.flatPads } : {}),
+      baseDatumY: spec.baseDatumY,
+      gridResolutionM: input.gridResolutionM ?? 0.85,
+      includeSkirt: input.includeSkirt ?? true,
+      showContours: input.showContours ?? false,
+      contourIntervalM: input.contourIntervalM ?? 0.6096,
+      drainageAwayFromFoundation: input.drainageAwayFromFoundation ?? true,
+      hasApprovedSwale: input.hasApprovedSwale ?? false,
+      hasRetainingWall: input.hasRetainingWall ?? false,
+    } as unknown as AnyNode
+
+    return {
+      result: { nodeId: id, name, surfaceKind, parentId, metrics },
+      changes: { create: [{ node, parentId }] },
     }
   },
 
