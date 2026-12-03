@@ -9,7 +9,7 @@
  *   3. 7 Stepped Multi-Layer 3D Cutaways (Live Pascal Split + Live WebGL Turntable + Per-Layer Pricing)
  *   4. All 15 Surface Domains + Sloped Topcast Concrete Driveways & Contoured Site Grade (Heatherdale Orbit + Click)
  *   5. Generate Into CAD (Live 3D CAD Studio Modal + Wireframe + 6-Up SolidCraft B-Rep Turntable + 60 GLB / 28 B-Rep Export)
- *   6. Live Priced BOM, 27 IRC/IECC Code Rules & Open-Source MIT Outro (112/112 Tests Passing)
+ *   6. Live Priced BOM, 27 IRC/IECC Code Rules & Open-Source MIT Outro (117/117 Tests Passing)
  */
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -88,13 +88,10 @@ const OUT_MP4 = path.join(ASSETS_DIR, 'pascal-surfaces-x-launch.mp4')
 const OUT_GIF = path.join(ASSETS_DIR, 'demo-walkthrough.gif')
 const OUT_SOCIAL = path.join(ASSETS_DIR, 'social-preview.png')
 const COPY_DIR = process.env.X_LAUNCH_COPY_DIR || ''
+const TEST_COUNT_LABEL = process.env.SURFACES_TEST_COUNT || '117/117'
 const HEATHERDALE_HERO_IMG =
   process.env.HEATHERDALE_HERO_IMG ||
   path.join(ROOT_DIR, '..', 'heatherdale-spatial-map', 'out', 'renders', '01-street-3quarter-hero.png')
-
-for (const d of [FRAMES_DIR, SHOTS_DIR, OVERLAYS_DIR, CLIPS_DIR, PROC_AUDIO_DIR]) {
-  fs.mkdirSync(d, { recursive: true })
-}
 
 function runFfmpeg(args: string[], label: string) {
   console.log(`[FFMPEG] ${label}`)
@@ -103,13 +100,43 @@ function runFfmpeg(args: string[], label: string) {
   })
 }
 
+export function parseValidatedDuration(raw: string, filePath: string): number {
+  const trimmed = raw.trim()
+  const sec = Number(trimmed)
+  if (!trimmed || !Number.isFinite(sec) || sec <= 0) {
+    throw new Error(`Invalid media duration (${JSON.stringify(trimmed)}) for ${filePath}`)
+  }
+  return sec
+}
+
 function probeDuration(filePath: string): number {
   const out = execFileSync(
     'ffprobe',
     ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
     { encoding: 'utf8' },
-  ).trim()
-  return Number(out)
+  )
+  return parseValidatedDuration(out, filePath)
+}
+
+export function computeSequenceFps(frameCount: number, durationSec: number, label = 'sequence'): number {
+  if (!Number.isInteger(frameCount) || frameCount <= 0) {
+    throw new Error(`Invalid frame count (${frameCount}) for ${label}`)
+  }
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    throw new Error(`Invalid clip duration (${durationSec}) for ${label}`)
+  }
+  return frameCount / durationSec
+}
+
+export function clampGifSlice(requestedSs: number, requestedLen: number, totalDurSec: number): { ss: number; len: number } {
+  if (!Number.isFinite(totalDurSec) || totalDurSec <= 0) {
+    throw new Error(`Invalid source duration (${totalDurSec}) for GIF slice`)
+  }
+  const safeReqLen = Number.isFinite(requestedLen) && requestedLen > 0 ? requestedLen : 1
+  const len = Math.min(safeReqLen, totalDurSec)
+  const safeReqSs = Number.isFinite(requestedSs) ? requestedSs : 0
+  const ss = Math.max(0, Math.min(safeReqSs, totalDurSec - len))
+  return { ss, len }
 }
 
 function escapeHtml(v: unknown): string {
@@ -142,18 +169,21 @@ function pickPascalShot(primaryName: string, fallbackName?: string): string {
   throw new Error(`Missing Pascal shot: ${primaryName}`)
 }
 
-function resolveSafeStaticFile(baseDir: string, rawRelPath: string): string | null {
+export function resolveSafeStaticFile(baseDir: string, rawRelPath: string): string | null {
   let decoded: string
   try {
     decoded = decodeURIComponent(rawRelPath)
   } catch {
     return null
   }
-  const resolvedBase = path.resolve(baseDir)
-  const full = path.resolve(resolvedBase, decoded.replace(/^\/+/, ''))
-  if (full !== resolvedBase && !full.startsWith(`${resolvedBase}${path.sep}`)) return null
+  if (decoded.includes('\0')) return null
   try {
-    return fs.statSync(full).isFile() ? full : null
+    const realBase = fs.realpathSync(baseDir)
+    const candidate = path.resolve(realBase, decoded.replace(/^\/+/, ''))
+    if (candidate !== realBase && !candidate.startsWith(`${realBase}${path.sep}`)) return null
+    const realFull = fs.realpathSync(candidate)
+    if (realFull !== realBase && !realFull.startsWith(`${realBase}${path.sep}`)) return null
+    return fs.statSync(realFull).isFile() ? realFull : null
   } catch {
     return null
   }
@@ -486,7 +516,7 @@ function outroCardHtml(data: ReturnType<typeof buildLiveData>) {
       <div class="pill"><strong>${data.recipeCount}</strong> Recipes · <strong>${data.skuCount}</strong> SKUs</div>
       <div class="pill"><strong>60</strong> MIT GLBs + <strong>28</strong> B-Rep</div>
       <div class="pill"><strong>27</strong> IRC / IECC Rules</div>
-      <div class="pill"><strong>112/112</strong> Tests Passing</div>
+      <div class="pill"><strong>${escapeHtml(TEST_COUNT_LABEL)}</strong> Tests Passing</div>
     </div>
     <div class="url">github.com/kruschdev/pascal-plugin-surfaces</div>
   </body></html>`
@@ -530,7 +560,7 @@ function socialPreviewHtml(opts: {
         <div class="sub">Click any wall, roof, or driveway to inspect buildable layers &amp; prices, peel assemblies in 3D, and export 60 MIT GLBs + 28 SolidCraft B-Rep CAD files.</div>
       </div>
       <div class="badge-col">
-        <div class="b">112 / 112 Tests Passing · 0 Errors</div>
+        <div class="b">${escapeHtml(TEST_COUNT_LABEL)} Tests Passing · 0 Errors</div>
         <div class="b blue">15 Domains + Sloped Site Grade &amp; Driveways</div>
       </div>
     </div>
@@ -555,7 +585,13 @@ function socialPreviewHtml(opts: {
   </body></html>`
 }
 
-// ── 3. Preprocess Voiceover Audio (Trim Silence + Tight 1.15x X Pacing + EBU R128) ──
+// ── 3. Main Render Pipeline (CLI Entrypoint) ──
+async function main() {
+for (const d of [FRAMES_DIR, SHOTS_DIR, OVERLAYS_DIR, CLIPS_DIR, PROC_AUDIO_DIR]) {
+  fs.mkdirSync(d, { recursive: true })
+}
+
+// Preprocess Voiceover Audio (Trim Silence + Tight 1.15x X Pacing + EBU R128)
 const segments = [
   '01_hook_autopopulate',
   '02_click_layers_swaps',
@@ -694,8 +730,8 @@ try {
             pill: 'PRICED BOM · 27 CODE RULES',
             color: '#34d399',
             title: 'Consolidated SKUs, Fasteners, Waste, Labor, Markup & Formula-Safe CSV',
-            sub: 'Cross-reads Structural, Plumbing, HVAC & Electrical with zero double-counting · 112/112 deterministic tests passing',
-            chips: ['237 SKUs · 45 Recipes', '27 IRC/IECC Rules', '112/112 Tests'],
+            sub: `Cross-reads Structural, Plumbing, HVAC & Electrical with zero double-counting · ${TEST_COUNT_LABEL} deterministic tests passing`,
+            chips: [`${liveData.skuCount} SKUs · ${liveData.recipeCount} Recipes`, '27 IRC/IECC Rules', `${TEST_COUNT_LABEL} Tests`],
           }),
         },
       ]
@@ -823,8 +859,8 @@ const scale1280 = 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:
 function makeSeqClip(seqDir: string, outPath: string, durationSec: number, overlayPng?: string) {
   const frames = fs.readdirSync(seqDir).filter((f) => f.endsWith('.jpg')).sort()
   if (!frames.length) throw new Error(`No frames in ${seqDir}`)
-  const srcFps = Math.max(4, frames.length / durationSec)
-  const inputs = ['-framerate', srcFps.toFixed(4), '-i', path.join(seqDir, 'f_%04d.jpg')]
+  const srcFps = computeSequenceFps(frames.length, durationSec, seqDir)
+  const inputs = ['-framerate', srcFps.toFixed(6), '-i', path.join(seqDir, 'f_%04d.jpg')]
   let filter = `[0:v]${scale1280},fps=24`
   if (overlayPng) {
     inputs.push('-loop', '1', '-i', overlayPng)
@@ -871,7 +907,7 @@ function muxSeg(videoPath: string, wavPath: string, outPath: string, padTailSec 
     [
       '-i', videoPath,
       '-i', wavPath,
-      '-filter_complex', '[0:v]fps=24[v];[1:a]apad[a]',
+      '-filter_complex', '[0:v]fps=24,tpad=stop_mode=clone:stop_duration=2[v];[1:a]apad[a]',
       '-map', '[v]', '-map', '[a]',
       '-t', segDur.toFixed(3),
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p',
@@ -1006,7 +1042,12 @@ const gifParts = [
 const gifClips: string[] = []
 gifParts.forEach((gp, idx) => {
   const out = path.join(CLIPS_DIR, `gif_${idx}.mp4`)
-  runFfmpeg(['-ss', gp.ss, '-i', gp.src, '-t', gp.t, '-an', '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', out], `gif cut ${idx}`)
+  const srcDur = probeDuration(gp.src)
+  const { ss, len } = clampGifSlice(Number(gp.ss), Number(gp.t), srcDur)
+  runFfmpeg(
+    ['-ss', ss.toFixed(2), '-i', gp.src, '-t', len.toFixed(2), '-an', '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', out],
+    `gif cut ${idx}`,
+  )
   gifClips.push(out)
 })
 const gifRaw = path.join(CLIPS_DIR, 'gif_raw.mp4')
@@ -1024,3 +1065,8 @@ const gifMb = (fs.statSync(OUT_GIF).size / (1024 * 1024)).toFixed(2)
 console.log(`[DONE] X Launch MP4: ${OUT_MP4} (${finalDur.toFixed(1)}s, ${mp4Mb} MB)`)
 console.log(`[DONE] Social Preview: ${OUT_SOCIAL}`)
 console.log(`[DONE] Looping GIF: ${OUT_GIF} (${gifMb} MB)`)
+}
+
+if (import.meta.main) {
+  await main()
+}
