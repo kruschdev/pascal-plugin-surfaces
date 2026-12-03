@@ -126,7 +126,7 @@ describe('Sloped Site Grading & Wall Grade-Following Cladding', () => {
     const opRes = surfacesAgentOperations.surfaces_place_site_grade(
       scene as any,
       {
-        name: 'Windsor Hills Sloped Grade',
+        name: 'Hillside Sloped Grade',
         polygon: lotPoly,
         surfaceKind: 'native-hillside',
         slopeAxis: 'z',

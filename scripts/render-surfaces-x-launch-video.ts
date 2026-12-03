@@ -7,7 +7,7 @@
  *   1. Hook + 1-Click Auto-Populate in Live Pascal Editor (Aymeric House: bare -> HardiePlank + pool + punched openings)
  *   2. Click Any Spot -> Inspect Layers & Per-Layer Prices + Live Exterior Swaps (HardiePlank -> 3-Coat Stucco -> Brick -> Concrete) + Layer-Peel
  *   3. 7 Stepped Multi-Layer 3D Cutaways (Live Pascal Split + Live WebGL Turntable + Per-Layer Pricing)
- *   4. All 15 Surface Domains + Sloped Topcast Concrete Driveways & Contoured Site Grade (Heatherdale Orbit + Click)
+ *   4. All 15 Surface Domains + Sloped Topcast Concrete Driveways & Contoured Site Grade (Desert Courtyard Modern Orbit + Click)
  *   5. Generate Into CAD (Live 3D CAD Studio Modal + Wireframe + 6-Up SolidCraft B-Rep Turntable + 60 GLB / 28 B-Rep Export)
  *   6. Live Priced BOM, 27 IRC/IECC Code Rules & Open-Source MIT Outro (117/117 Tests Passing)
  */
@@ -89,9 +89,9 @@ const OUT_GIF = path.join(ASSETS_DIR, 'demo-walkthrough.gif')
 const OUT_SOCIAL = path.join(ASSETS_DIR, 'social-preview.png')
 const COPY_DIR = process.env.X_LAUNCH_COPY_DIR || ''
 const TEST_COUNT_LABEL = process.env.SURFACES_TEST_COUNT || '117/117'
-const HEATHERDALE_HERO_IMG =
-  process.env.HEATHERDALE_HERO_IMG ||
-  path.join(ROOT_DIR, '..', 'heatherdale-spatial-map', 'out', 'renders', '01-street-3quarter-hero.png')
+const COMMUNITY_HERO_IMG =
+  process.env.COMMUNITY_HERO_IMG ||
+  path.join(WORK_ROOT, 'community-hero-clean.png')
 
 function runFfmpeg(args: string[], label: string) {
   console.log(`[FFMPEG] ${label}`)
@@ -524,7 +524,7 @@ function outroCardHtml(data: ReturnType<typeof buildLiveData>) {
 
 function socialPreviewHtml(opts: {
   pascalImg: string
-  heatherdaleImg: string
+  communityImg: string
   cutawayImg: string
   recipeCount: number
   skuCount: number
@@ -570,7 +570,7 @@ function socialPreviewHtml(opts: {
         <div class="cap"><span>Live in Pascal:</span> 1-Click Auto-Populate &amp; Exterior Swaps ($202.7K -> $229.4K)</div>
       </div>
       <div class="shot">
-        <img src="${opts.heatherdaleImg}" />
+        <img src="${opts.communityImg}" />
         <div class="cap"><span>Clickable 3D Layers:</span> Stucco, Concrete, Drywall &amp; Sloped Driveways</div>
       </div>
       <div class="shot">
@@ -819,9 +819,9 @@ try {
       await page.setViewport({ width: 1280, height: 640, deviceScaleFactor: 1 })
       const socialHtml = socialPreviewHtml({
         pascalImg: imgDataUri(pickPascalShot('03-hardieplank-populated.png', '03-house-with-surfaces.png')),
-        heatherdaleImg: imgDataUri(
-          fs.existsSync(HEATHERDALE_HERO_IMG)
-            ? HEATHERDALE_HERO_IMG
+        communityImg: imgDataUri(
+          fs.existsSync(COMMUNITY_HERO_IMG)
+            ? COMMUNITY_HERO_IMG
             : pickPascalShot('04-swap-stucco.png', '06-live-brick-swap.png'),
         ),
         cutawayImg: imgDataUri(path.join(FRAMES_DIR, 's_social_cutaway', 'f_0000.jpg')),
@@ -937,16 +937,16 @@ const m1 = path.join(CLIPS_DIR, 'seg1.mp4')
 concatParts(v1Parts, v1)
 muxSeg(v1, procAudio['01_hook_autopopulate'].path, m1, PAD)
 
-// ── BEAT 2: Click Spots (Exterior Concrete/Rainscreen + Interior Drywall + Ashwood Stucco) + Live Exterior Swaps & Layer Peel ──
+// ── BEAT 2: Click Spots (Two-Story Modern Farmhouse Lap Siding + Interior Drywall + Mediterranean Villa Stucco) + Live Exterior Swaps & Layer Peel ──
 const d2 = procAudio['02_click_layers_swaps'].dur + PAD
 const v2Parts: string[] = []
-// 2a: Heatherdale live click exterior wall + interior drywall (40%)
+// 2a: Two-Story Modern Farmhouse live click exterior lap siding + 1F cutaway interior drywall (36%)
 const v2a = path.join(CLIPS_DIR, 'v2a.mp4')
-makeSeqClip(path.join(SPATIAL_DIR, 'click_spots_layers'), v2a, d2 * 0.36, path.join(OVERLAYS_DIR, 'b2_click_swaps.png'))
+makeSeqClip(path.join(SPATIAL_DIR, 'community_click_layers'), v2a, d2 * 0.36, path.join(OVERLAYS_DIR, 'b2_click_swaps.png'))
 v2Parts.push(v2a)
-// 2b: Ashwood live click 3-coat stucco wall & roof (20%)
+// 2b: Mediterranean Courtyard Villa live click 3-coat stucco wall & clay barrel tile roof (22%)
 const v2b = path.join(CLIPS_DIR, 'v2b.mp4')
-makeSeqClip(path.join(SPATIAL_DIR, 'ashwood_stucco_click'), v2b, d2 * 0.22, path.join(OVERLAYS_DIR, 'b2_click_swaps.png'))
+makeSeqClip(path.join(SPATIAL_DIR, 'community_stucco_click'), v2b, d2 * 0.22, path.join(OVERLAYS_DIR, 'b2_click_swaps.png'))
 v2Parts.push(v2b)
 // 2c: Live Pascal Editor exterior swaps (Stucco -> Brick -> Concrete) + Layer-Peel Siding/Drywall (42%)
 const swapShots: string[] = []
@@ -989,7 +989,7 @@ muxSeg(v3, procAudio['03_stepped_cutaways'].path, m3, PAD)
 const d4 = procAudio['04_driveways_all_domains'].dur + PAD
 const v4a = path.join(CLIPS_DIR, 'v4a.mp4')
 const v4b = path.join(CLIPS_DIR, 'v4b.mp4')
-makeSeqClip(path.join(SPATIAL_DIR, 'heatherdale_driveway_orbit'), v4a, d4 * 0.72, path.join(OVERLAYS_DIR, 'b4_driveways.png'))
+makeSeqClip(path.join(SPATIAL_DIR, 'community_driveway_orbit'), v4a, d4 * 0.72, path.join(OVERLAYS_DIR, 'b4_driveways.png'))
 makeStillZoomClip(path.join(ASSETS_DIR, 'cad-material-catalog.png'), v4b, d4 * 0.28, path.join(OVERLAYS_DIR, 'b4_driveways.png'), 0.045)
 const v4 = path.join(CLIPS_DIR, 'v4.mp4')
 const m4 = path.join(CLIPS_DIR, 'seg4.mp4')
@@ -1000,7 +1000,7 @@ muxSeg(v4, procAudio['04_driveways_all_domains'].path, m4, PAD)
 const d5 = procAudio['05_cad_export_brep'].dur + PAD
 const v5a = path.join(CLIPS_DIR, 'v5a.mp4')
 const v5b = path.join(CLIPS_DIR, 'v5b.mp4')
-makeSeqClip(path.join(SPATIAL_DIR, 'heatherdale_cad_modal'), v5a, d5 * 0.42, path.join(OVERLAYS_DIR, 'b5_cad.png'))
+makeSeqClip(path.join(SPATIAL_DIR, 'community_cad_modal'), v5a, d5 * 0.42, path.join(OVERLAYS_DIR, 'b5_cad.png'))
 makeSeqClip(path.join(FRAMES_DIR, 's5_solidcraft_brep'), v5b, d5 * 0.58, path.join(OVERLAYS_DIR, 'b5_cad.png'))
 const v5 = path.join(CLIPS_DIR, 'v5.mp4')
 const m5 = path.join(CLIPS_DIR, 'seg5.mp4')

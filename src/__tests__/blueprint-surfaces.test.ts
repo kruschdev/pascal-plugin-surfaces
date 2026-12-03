@@ -85,7 +85,7 @@ describe('Blueprint-Referenced Surfaces Engine', () => {
             interiorWallColorHex: '#E2DFD8',
             roofMaterial: 'asphalt-architectural',
             flatRoofMaterial: 'tpo-flat-membrane',
-            sourceRef: 'SCALA A4.1 + AXK Design Deck',
+            sourceRef: 'Architectural Permit Plan A4.1 + Interior Finish Deck',
           },
         },
       },
