@@ -8,6 +8,10 @@
  * Pure framework-free TypeScript: zero `three`, `react`, `@pascal-app/*`, `next`, or `node:*`.
  */
 
+import {
+  type PascalBomFragment,
+  createBomLine,
+} from '@kruschdev/pascal-mep-kernel/bom'
 import type { MaterialUnit } from './catalog'
 import { type SurfacesSchedule, buildSurfacesSchedule } from './schedule'
 import {
@@ -264,4 +268,49 @@ export function formatSurfacesBomCsv(bom: SurfacesBomResult): string {
   }
   rows.push(`"TOTAL","","","","","","",${bom.subtotalMaterialUsd.toFixed(2)},${bom.totalLaborHours.toFixed(2)},${bom.subtotalLaborUsd.toFixed(2)},${bom.grandTotalUsd.toFixed(2)}`)
   return [header, ...rows].join('\n')
+}
+
+/**
+ * Convert a `SurfacesBomResult` into a canonical `@kruschdev/pascal-mep-kernel/bom` fragment (`pascal-bom/1.0`).
+ */
+export function toSurfacesPascalBom(
+  bom: SurfacesBomResult,
+  options: { readonly laborRateUsd?: number } = {},
+): PascalBomFragment {
+  const lines = bom.lines.map((line) => {
+    const isSiteGrade = line.skuId.startsWith('site-grade') || line.category.toLowerCase().includes('site grade')
+    const isOutdoor = isSiteGrade || line.domain === 'decking'
+    return createBomLine({
+      sourcePlugin: 'pascal-plugin-surfaces',
+      trade: isOutdoor ? 'outdoor' : 'surfaces',
+      category: isSiteGrade ? 'site-grade' : line.domain,
+      costScope: 'site-built',
+      sku: line.skuId,
+      name: line.item,
+      nominalCallout: `${line.domainLabel} · ${line.category}`,
+      quantity: line.quantity,
+      unit: line.unit,
+      unitMaterialUsd: line.unitMaterialUsd,
+      extendedMaterialUsd: line.materialUsd,
+      extendedLaborHours: line.laborHours,
+      laborRateUsd: options.laborRateUsd,
+      extendedLaborUsd: line.laborUsd,
+    })
+  })
+
+  return {
+    plugin: 'pascal-plugin-surfaces',
+    pluginVersion: '0.2.0',
+    laborIncluded: true,
+    lines,
+  }
+}
+
+export function buildSurfacesPascalBom(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  options: SurfacesPricingOptions = {},
+): PascalBomFragment {
+  return toSurfacesPascalBom(buildSurfacesBom(nodes, options), {
+    laborRateUsd: options.laborRateUsd,
+  })
 }
