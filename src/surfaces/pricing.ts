@@ -271,14 +271,21 @@ export function formatSurfacesBomCsv(bom: SurfacesBomResult): string {
 }
 
 /**
- * Convert a `SurfacesBomResult` into a canonical `@kruschdev/pascal-mep-kernel/bom` fragment (`pascal-bom/1.0`).
+ * Convert a `SurfacesBomResult` into a canonical `@kruschdev/pascal-mep-kernel/bom` fragment (`pascal-bom/1.x`).
  */
 export function toSurfacesPascalBom(
   bom: SurfacesBomResult,
   options: { readonly laborRateUsd?: number } = {},
 ): PascalBomFragment {
+  const effectiveLaborRate =
+    typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd)
+      ? Math.max(0, options.laborRateUsd)
+      : 65
   const lines = bom.lines.map((line) => {
-    const isSiteGrade = line.skuId.startsWith('site-grade') || line.category.toLowerCase().includes('site grade')
+    const isSiteGrade =
+      line.skuId.startsWith('sg-') ||
+      line.skuId.startsWith('site-grade') ||
+      line.category.toLowerCase().includes('site grad')
     const isOutdoor = isSiteGrade || line.domain === 'decking'
     return createBomLine({
       sourcePlugin: 'pascal-plugin-surfaces',
@@ -293,7 +300,7 @@ export function toSurfacesPascalBom(
       unitMaterialUsd: line.unitMaterialUsd,
       extendedMaterialUsd: line.materialUsd,
       extendedLaborHours: line.laborHours,
-      laborRateUsd: options.laborRateUsd,
+      laborRateUsd: effectiveLaborRate,
       extendedLaborUsd: line.laborUsd,
     })
   })
@@ -310,7 +317,11 @@ export function buildSurfacesPascalBom(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: SurfacesPricingOptions = {},
 ): PascalBomFragment {
-  return toSurfacesPascalBom(buildSurfacesBom(nodes, options), {
-    laborRateUsd: options.laborRateUsd,
+  const effectiveLaborRate =
+    typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd)
+      ? Math.max(0, options.laborRateUsd)
+      : 65
+  return toSurfacesPascalBom(buildSurfacesBom(nodes, { ...options, laborRateUsd: effectiveLaborRate }), {
+    laborRateUsd: effectiveLaborRate,
   })
 }
