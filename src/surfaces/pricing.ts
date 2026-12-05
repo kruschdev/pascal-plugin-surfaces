@@ -11,6 +11,8 @@
 import {
   type PascalBomFragment,
   createBomLine,
+  applyCallerInjectedPartsToFragment,
+  type CallerInjectedPart,
 } from '@kruschdev/pascal-mep-kernel/bom'
 import type { MaterialUnit } from './catalog'
 import { type SurfacesSchedule, buildSurfacesSchedule } from './schedule'
@@ -313,15 +315,23 @@ export function toSurfacesPascalBom(
   }
 }
 
+export interface PascalBomBuildOptions {
+  readonly injectedParts?: readonly CallerInjectedPart[]
+}
+
 export function buildSurfacesPascalBom(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: SurfacesPricingOptions = {},
+  bomOptions: PascalBomBuildOptions = {},
 ): PascalBomFragment {
   const effectiveLaborRate =
     typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd)
       ? Math.max(0, options.laborRateUsd)
       : 65
-  return toSurfacesPascalBom(buildSurfacesBom(nodes, { ...options, laborRateUsd: effectiveLaborRate }), {
+  const fragment = toSurfacesPascalBom(buildSurfacesBom(nodes, { ...options, laborRateUsd: effectiveLaborRate }), {
     laborRateUsd: effectiveLaborRate,
   })
+  return Array.isArray(bomOptions.injectedParts) && bomOptions.injectedParts.length > 0
+    ? applyCallerInjectedPartsToFragment(fragment, bomOptions.injectedParts)
+    : fragment
 }
