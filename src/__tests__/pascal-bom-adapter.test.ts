@@ -11,7 +11,7 @@ describe('pascal-plugin-surfaces BOM adapter regressions', () => {
           category: 'Site Grading & Hardscape',
           skuId: 'sg-gravel',
           item: 'Crushed Gravel Drive & Walk',
-          unit: 'sf',
+          unit: 'sqft',
           quantity: 100,
           unitMaterialUsd: 2.5,
           materialUsd: 250,
@@ -20,6 +20,7 @@ describe('pascal-plugin-surfaces BOM adapter regressions', () => {
           totalUsd: 380,
         },
       ],
+      byDomain: [],
       subtotalMaterialUsd: 250,
       markupUsd: 0,
       taxUsd: 0,
@@ -33,7 +34,10 @@ describe('pascal-plugin-surfaces BOM adapter regressions', () => {
     expect(fragDefault.lines[0]?.classification.category).toBe('site-grade')
     expect(fragDefault.lines[0]?.cost.laborRateUsd).toBe(65)
 
-    const fragNeg = toSurfacesPascalBom(bom, { laborRateUsd: -50 })
+    const fragNeg = toSurfacesPascalBom(
+      { ...bom, lines: [{ ...bom.lines[0]!, laborUsd: 0, totalUsd: 250 }] },
+      { laborRateUsd: -50 },
+    )
     expect(fragNeg.lines[0]?.cost.laborRateUsd).toBe(0)
   })
 })
