@@ -48,6 +48,7 @@ export type SurfacesBomLine = {
   readonly laborHours: number
   readonly laborUsd: number
   readonly totalUsd: number
+  readonly nodeIds?: readonly string[]
 }
 
 export type SurfacesDomainSubtotal = {
@@ -75,6 +76,20 @@ function safeDomainLabel(domain: SurfaceDomain): string {
   return typeof domain === 'string' && Object.hasOwn(DOMAIN_LABELS, domain)
     ? DOMAIN_LABELS[domain]
     : String(domain ?? 'other')
+}
+
+function extractEntryNodeId(record: unknown): string | undefined {
+  if (record && typeof record === 'object') {
+    const raw = (record as { readonly nodeId?: unknown; readonly id?: unknown }).nodeId ??
+      (record as { readonly id?: unknown }).id
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+      if (trimmed.length > 0) {
+        return trimmed
+      }
+    }
+  }
+  return undefined
 }
 
 export function buildSurfacesBom(
@@ -114,6 +129,7 @@ export function buildSurfacesBom(
       materialUsd: number
       laborHours: number
       laborUsd: number
+      nodeIds: Set<string>
     }
   >()
 
@@ -121,6 +137,7 @@ export function buildSurfacesBom(
     options.schedule && typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd),
   )
   for (const entry of schedule.evaluatedJobs) {
+    const entryNodeId = extractEntryNodeId(entry)
     for (const line of entry.job.lines) {
       const key = `${line.skuId}::${line.unitMaterialUsd}`
       const lineLaborUsd = recomputeLabor ? round2(line.laborHours * laborRateUsd) : line.laborUsd
@@ -130,7 +147,14 @@ export function buildSurfacesBom(
         cur.materialUsd = round2(cur.materialUsd + line.materialUsd)
         cur.laborHours = round2(cur.laborHours + line.laborHours)
         cur.laborUsd = round2(cur.laborUsd + lineLaborUsd)
+        if (entryNodeId) {
+          cur.nodeIds.add(entryNodeId)
+        }
       } else {
+        const nodeIds = new Set<string>()
+        if (entryNodeId) {
+          nodeIds.add(entryNodeId)
+        }
         agg.set(key, {
           skuId: line.skuId,
           domain: line.domain,
@@ -142,6 +166,7 @@ export function buildSurfacesBom(
           materialUsd: line.materialUsd,
           laborHours: line.laborHours,
           laborUsd: lineLaborUsd,
+          nodeIds,
         })
       }
     }
@@ -152,6 +177,7 @@ export function buildSurfacesBom(
     if (!Number.isFinite(sg.slopedAreaSqft) || sg.slopedAreaSqft <= 0 || !Number.isFinite(sg.totalUsd) || sg.totalUsd <= 0) {
       continue
     }
+    const sgNodeId = extractEntryNodeId(sg)
     const skuId = `sg-${sg.surfaceKind}`
     const knownRate =
       typeof sg.surfaceKind === 'string' && Object.hasOwn(SITE_GRADE_UNIT_COST_USD_PER_SQFT, sg.surfaceKind)
@@ -169,7 +195,14 @@ export function buildSurfacesBom(
       cur.materialUsd = round2(cur.materialUsd + matUsd)
       cur.laborHours = round2(cur.laborHours + labHrs)
       cur.laborUsd = round2(cur.laborUsd + labUsd)
+      if (sgNodeId) {
+        cur.nodeIds.add(sgNodeId)
+      }
     } else {
+      const nodeIds = new Set<string>()
+      if (sgNodeId) {
+        nodeIds.add(sgNodeId)
+      }
       agg.set(key, {
         skuId,
         domain: 'decking',
@@ -181,15 +214,17 @@ export function buildSurfacesBom(
         materialUsd: matUsd,
         laborHours: labHrs,
         laborUsd: labUsd,
+        nodeIds,
       })
     }
   }
 
   const lines: SurfacesBomLine[] = [...agg.values()]
-    .map((v) => ({
+    .map(({ nodeIds, ...v }) => ({
       ...v,
       domainLabel: safeDomainLabel(v.domain),
       totalUsd: round2(v.materialUsd + v.laborUsd),
+      ...(nodeIds.size > 0 ? { nodeIds: [...nodeIds] } : {}),
     }))
     .sort(
       (a, b) =>
@@ -304,6 +339,7 @@ export function toSurfacesPascalBom(
       extendedLaborHours: line.laborHours,
       laborRateUsd: effectiveLaborRate,
       extendedLaborUsd: line.laborUsd,
+      ...(line.nodeIds && line.nodeIds.length > 0 ? { nodeIds: line.nodeIds } : {}),
     })
   })
 
