@@ -153,4 +153,4 @@ bun run export:cad  # exports 60 binary .glb models into assets/cad/
 
 ## License
 
-MIT. Created by Kevin Ruschman ([@kruschdev](https://github.com/kruschdev)).
+MIT. Created by [@kruschdev](https://github.com/kruschdev).

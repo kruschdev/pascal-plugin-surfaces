@@ -103,7 +103,7 @@ export const surfacesHostPanel: EditorHostPanel = {
     'Author all interior and exterior architectural surfaces and building envelope insulation on top of @kruschdev/pascal-mep-kernel with Rough-In deterministic calculators, a Declarative Job-Driven Material Recipe Engine, IRC/GA-214/IECC/TCNA/NWFA/NSI code audits, and consolidated priced BOM CSV exports.',
   category: 'Architecture & Finishes',
   creator: {
-    name: 'Kevin Ruschman (@kruschdev)',
+    name: '@kruschdev',
     url: 'https://github.com/kruschdev',
   },
   pluginUrl: 'https://github.com/kruschdev/pascal-plugin-surfaces',
