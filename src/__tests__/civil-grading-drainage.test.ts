@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  auditSceneSurfaces,
   checkUndergroundUtilityClearance,
   computeCutFillEarthwork,
   evaluateUndergroundPipeCover,
@@ -306,5 +307,113 @@ describe('Civil Cut/Fill Earthwork, CLSM Remediation, Pipe Cover & Utility Cross
     const malformed = { trade: 'SD' } as unknown as UndergroundUtilityRun
     expect(() => evaluateUndergroundPipeCover(flatGrade, malformed)).not.toThrow()
     expect(() => checkUndergroundUtilityClearance(malformed, pipeA)).not.toThrow()
+  })
+
+  test('auditSceneSurfaces wires SRF-CIVIL-MIN-COVER and SRF-CIVIL-UTILITY-CROSSING onto surfaces:site-grade nodes', () => {
+    const report = auditSceneSurfaces({
+      site_1: { id: 'site_1', type: 'site', children: ['sg_airport'] },
+      sg_airport: {
+        id: 'sg_airport',
+        type: 'surfaces:site-grade',
+        name: 'ITF West Economy Apron',
+        polygon: lotPoly,
+        surfaceKind: 'concrete-swale',
+        slopePct: 2.5,
+        originElevationY: 31.0,
+        undergroundUtilities: [
+          {
+            id: 'SD-101',
+            trade: 'SD',
+            startXZ: [0, 10],
+            endXZ: [20, 10],
+            startInvertY: 30.1, // shallow cover (< 0.9144 m)
+            endInvertY: 29.6,
+            outerDiameterM: 0.3048,
+          },
+          {
+            id: 'E-duct-1',
+            trade: 'E',
+            startXZ: [10, 0],
+            endXZ: [10, 20],
+            startInvertY: 29.9, // overlaps SD-101 at (10, 10) where SD invert = 29.85, top = 30.1548
+            endInvertY: 29.9,
+            outerDiameterM: 0.3,
+            hasConcreteBlanket: true, // suppresses SRF-CIVIL-MIN-COVER for E-duct-1
+          },
+        ],
+      },
+    })
+
+    const coverFindings = report.findings.filter((f) => f.ruleId === 'SRF-CIVIL-MIN-COVER')
+    expect(coverFindings).toHaveLength(1)
+    expect(coverFindings[0]?.severity).toBe('warning')
+    expect(coverFindings[0]?.title).toContain('SD-101')
+
+    const crossingFindings = report.findings.filter((f) => f.ruleId === 'SRF-CIVIL-UTILITY-CROSSING')
+    expect(crossingFindings).toHaveLength(1)
+    expect(crossingFindings[0]?.severity).toBe('error')
+    expect(crossingFindings[0]?.message).toContain('SD/E')
+
+    // Wave 3 /audit-fix regressions (W3-BUG1..2, W3-OPT1, W3-P4-BUG1, W3-P4-CON1):
+    // 1. Low-datum site (0.5m) with NaN/null inverts or coerced coords MUST be skipped (0 phantom cover/crossing findings)
+    const lowDatumBadReport = auditSceneSurfaces({
+      site_1: { id: 'site_1', type: 'site', children: ['sg_low'] },
+      sg_low: {
+        id: 'sg_low',
+        type: 'surfaces:site-grade',
+        name: 'Low Datum Malformed Guard',
+        polygon: lotPoly,
+        surfaceKind: 'concrete-swale',
+        slopePct: 2.5,
+        originElevationY: 0.5,
+        undergroundUtilities: [
+          {
+            id: 'nan-inverts',
+            trade: 'SD',
+            startXZ: [0, 10],
+            endXZ: [10, 10],
+            startInvertY: Number.NaN,
+            endInvertY: Number.POSITIVE_INFINITY,
+          },
+          {
+            id: 'coerced-coords',
+            trade: 'E',
+            startXZ: [null, 10],
+            endXZ: ['', false],
+            startInvertY: 0.1,
+            endInvertY: 0.1,
+          },
+        ],
+      },
+    })
+    expect(lowDatumBadReport.findings.filter((f) => f.ruleId === 'SRF-CIVIL-MIN-COVER')).toHaveLength(0)
+    expect(lowDatumBadReport.findings.filter((f) => f.ruleId === 'SRF-CIVIL-UTILITY-CROSSING')).toHaveLength(0)
+
+    // 2. Valid finite inverts with Object.create(null) trade & negative outerDiameterM sanitize cleanly to SD + 0.3048m
+    const protoTradeReport = auditSceneSurfaces({
+      site_1: { id: 'site_1', type: 'site', children: ['sg_proto'] },
+      sg_proto: {
+        id: 'sg_proto',
+        type: 'surfaces:site-grade',
+        polygon: lotPoly,
+        surfaceKind: 'concrete-swale',
+        slopePct: 2.5,
+        originElevationY: 1.0,
+        undergroundUtilities: [
+          {
+            id: 'proto-run',
+            trade: Object.create(null),
+            startXZ: [0, 10],
+            endXZ: [10, 10],
+            startInvertY: 0.2,
+            endInvertY: 0.2,
+            outerDiameterM: -2,
+          },
+        ],
+      },
+    })
+    const protoCover = protoTradeReport.findings.filter((f) => f.ruleId === 'SRF-CIVIL-MIN-COVER')
+    expect(protoCover).toHaveLength(1)
+    expect(protoCover[0]?.title).toContain('SD')
   })
 })

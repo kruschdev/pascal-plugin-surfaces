@@ -16,11 +16,14 @@ import {
   resolveNodeLevelId,
 } from './geometry'
 import {
+  checkUndergroundUtilityClearance,
   computeSiteGradeMetrics,
+  evaluateUndergroundPipeCover,
   pointInOrOnSimplePolygon2D,
   sampleSiteGradeElevation,
   sampleWallGradeProfile,
   type SiteGradeSpec,
+  type UndergroundUtilityRun,
 } from './site-grade'
 import {
   CLIMATE_ZONE_SPECS,
@@ -888,7 +891,7 @@ export function auditSceneSurfaces(
     ) as SiteGradeSurfaceKind
     const isImpervious = SITE_GRADE_IS_IMPERVIOUS[surfaceKind]
     const minReqPct = isImpervious ? 2 : 5
-    const metrics = computeSiteGradeMetrics({
+    const gradeSpec: SiteGradeSpec = {
       polygon: n.polygon as unknown as readonly (readonly [number, number])[],
       surfaceKind,
       slopeAxis: n.slopeAxis === 'x' ? 'x' : 'z',
@@ -899,7 +902,8 @@ export function auditSceneSurfaces(
       elevationPoints: Array.isArray(n.elevationPoints) ? (n.elevationPoints as SiteGradeSpec['elevationPoints']) : undefined,
       flatPads: Array.isArray(n.flatPads) ? (n.flatPads as SiteGradeSpec['flatPads']) : undefined,
       baseDatumY: typeof n.baseDatumY === 'number' ? n.baseDatumY : -1.0,
-    })
+    }
+    const metrics = computeSiteGradeMetrics(gradeSpec)
 
     if (n.drainageAwayFromFoundation === false) {
       push(
@@ -932,6 +936,132 @@ export function auditSceneSurfaces(
         'Slopes steeper than 2H:1V (50%) require an engineered retaining wall or geotechnical slope stabilization.',
         [n.id],
       )
+    }
+
+    // 6b. Underground utility burial cover (< 3'-0" concrete blanket rule) & cross-trade crossing clashes
+    const rawRuns = Array.isArray(n.undergroundUtilities) ? (n.undergroundUtilities as readonly Record<string, unknown>[]) : []
+    const validRuns: Array<{ run: UndergroundUtilityRun; hasConcreteBlanket: boolean; label: string }> = []
+    const minCoverM =
+      typeof n.minPipeCoverM === 'number' && Number.isFinite(n.minPipeCoverM) && n.minPipeCoverM >= 0
+        ? n.minPipeCoverM
+        : 0.9144
+    const minCrossingM =
+      typeof n.minUtilityCrossingClearanceM === 'number' &&
+      Number.isFinite(n.minUtilityCrossingClearanceM) &&
+      n.minUtilityCrossingClearanceM >= 0
+        ? n.minUtilityCrossingClearanceM
+        : 0.3048
+
+    const validUtilityTrades = new Set<UndergroundUtilityRun['trade']>([
+      'SD',
+      'SS',
+      'W',
+      'FW',
+      'E',
+      'G',
+      'RW',
+      'IRR',
+    ])
+
+    for (let idx = 0; idx < rawRuns.length; idx += 1) {
+      const r = rawRuns[idx]
+      if (
+        !r ||
+        typeof r !== 'object' ||
+        !Array.isArray(r.startXZ) ||
+        r.startXZ.length < 2 ||
+        !Array.isArray(r.endXZ) ||
+        r.endXZ.length < 2
+      ) {
+        continue
+      }
+      const sx = r.startXZ[0]
+      const sz = r.startXZ[1]
+      const ex = r.endXZ[0]
+      const ez = r.endXZ[1]
+      const sy = r.startInvertY
+      const ey = r.endInvertY
+      if (
+        typeof sx !== 'number' ||
+        !Number.isFinite(sx) ||
+        typeof sz !== 'number' ||
+        !Number.isFinite(sz) ||
+        typeof ex !== 'number' ||
+        !Number.isFinite(ex) ||
+        typeof ez !== 'number' ||
+        !Number.isFinite(ez) ||
+        typeof sy !== 'number' ||
+        !Number.isFinite(sy) ||
+        typeof ey !== 'number' ||
+        !Number.isFinite(ey)
+      ) {
+        continue
+      }
+      const trade: UndergroundUtilityRun['trade'] =
+        typeof r.trade === 'string' && validUtilityTrades.has(r.trade as UndergroundUtilityRun['trade'])
+          ? (r.trade as UndergroundUtilityRun['trade'])
+          : 'SD'
+      const run: UndergroundUtilityRun = {
+        id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `${n.id}-util-${idx + 1}`,
+        trade,
+        startXZ: [sx, sz],
+        endXZ: [ex, ez],
+        startInvertY: sy,
+        endInvertY: ey,
+        outerDiameterM:
+          typeof r.outerDiameterM === 'number' && Number.isFinite(r.outerDiameterM) && r.outerDiameterM > 0
+            ? r.outerDiameterM
+            : 0.3048,
+      }
+      const hasConcreteBlanket = r.hasConcreteBlanket === true
+      const label = run.id ?? `${trade}-${idx + 1}`
+      validRuns.push({ run, hasConcreteBlanket, label })
+
+      const cover = evaluateUndergroundPipeCover(gradeSpec, run, minCoverM)
+      if (cover.needsConcreteBlanket && !hasConcreteBlanket) {
+        push(
+          'SRF-CIVIL-MIN-COVER',
+          'warning',
+          'APWA / LAWA Std Plan S-305',
+          `Underground ${run.trade} run "${label}" has ${cover.minObservedCoverM}m cover (< ${cover.requiredMinCoverM}m min)`,
+          `Provide concrete blanket / encasement over ~${cover.blanketLengthM}m (worst cover at (${cover.worstPointXZ[0]}, ${cover.worstPointXZ[1]})), or lower pipe invert.`,
+          [n.id],
+        )
+      }
+    }
+
+    const maxCrossingFindings = 64
+    let crossingFindingsEmitted = 0
+    for (let i = 0; i < validRuns.length && crossingFindingsEmitted < maxCrossingFindings; i += 1) {
+      const a = validRuns[i]!
+      const aMinX = Math.min(a.run.startXZ[0], a.run.endXZ[0])
+      const aMaxX = Math.max(a.run.startXZ[0], a.run.endXZ[0])
+      const aMinZ = Math.min(a.run.startXZ[1], a.run.endXZ[1])
+      const aMaxZ = Math.max(a.run.startXZ[1], a.run.endXZ[1])
+      for (let j = i + 1; j < validRuns.length && crossingFindingsEmitted < maxCrossingFindings; j += 1) {
+        const b = validRuns[j]!
+        const pad = 0.5 * (a.run.outerDiameterM + b.run.outerDiameterM) + 1e-4
+        if (
+          aMaxX + pad < Math.min(b.run.startXZ[0], b.run.endXZ[0]) ||
+          Math.max(b.run.startXZ[0], b.run.endXZ[0]) + pad < aMinX ||
+          aMaxZ + pad < Math.min(b.run.startXZ[1], b.run.endXZ[1]) ||
+          Math.max(b.run.startXZ[1], b.run.endXZ[1]) + pad < aMinZ
+        ) {
+          continue
+        }
+        const clash = checkUndergroundUtilityClearance(a.run, b.run, minCrossingM)
+        if (!clash.hasConflict) continue
+        crossingFindingsEmitted += 1
+        const isPhysicalOverlap = clash.verticalClearanceM !== null && clash.verticalClearanceM < 0
+        push(
+          'SRF-CIVIL-UTILITY-CROSSING',
+          isPhysicalOverlap ? 'error' : 'warning',
+          'AWWA / NEC / APWA Crossing Clearance',
+          `Underground utility crossing conflict: "${a.label}" (${a.run.trade}) vs "${b.label}" (${b.run.trade})`,
+          clash.reason,
+          [n.id],
+        )
+      }
     }
   }
 
