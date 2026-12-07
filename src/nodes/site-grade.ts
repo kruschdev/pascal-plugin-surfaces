@@ -42,6 +42,43 @@ export const SiteGradeFlatPadSchema = z.object({
   blendM: z.number().min(0.05).max(10).default(0.75),
 })
 
+export const SiteGradeDtmGridSchema = z
+  .object({
+    source: z.string().optional(),
+    minX: z.number().finite(),
+    minZ: z.number().finite(),
+    stepXM: z.number().finite().positive().optional(),
+    stepZM: z.number().finite().positive().optional(),
+    stepM: z.number().finite().positive(),
+    nx: z.number().int().min(2).max(256),
+    nz: z.number().int().min(2).max(256),
+    datumElevM: z.number().finite().optional(),
+    minRelM: z.number().finite().optional(),
+    maxRelM: z.number().finite().optional(),
+    elevationsRelM: z.array(z.number().finite()).min(4).max(256 * 256),
+  })
+  .refine((g) => g.elevationsRelM.length >= g.nx * g.nz, {
+    message: 'elevationsRelM length must be at least nx * nz',
+  })
+
+function hashDtmGridKey(grid: z.infer<typeof SiteGradeDtmGridSchema> | undefined): string | null {
+  if (!grid) return null
+  let h = 2166136261 >>> 0
+  const vals = grid.elevationsRelM
+  for (let i = 0; i < vals.length; i += 1) {
+    const q = Math.round((vals[i] ?? 0) * 1000) | 0
+    h ^= q & 0xff
+    h = Math.imul(h, 16777619) >>> 0
+    h ^= (q >>> 8) & 0xff
+    h = Math.imul(h, 16777619) >>> 0
+    h ^= (q >>> 16) & 0xff
+    h = Math.imul(h, 16777619) >>> 0
+    h ^= (q >>> 24) & 0xff
+    h = Math.imul(h, 16777619) >>> 0
+  }
+  return `${grid.source ?? ''}:${grid.minX}:${grid.minZ}:${grid.stepXM ?? grid.stepM}:${grid.stepZM ?? grid.stepM}:${grid.nx}x${grid.nz}:${vals.length}:${h.toString(16)}`
+}
+
 export const SurfacesSiteGradeNode = BaseNode.extend({
   id: objectId('srfgrd'),
   type: nodeType('surfaces:site-grade'),
@@ -56,6 +93,7 @@ export const SurfacesSiteGradeNode = BaseNode.extend({
     ]),
   surfaceKind: SiteGradeSurfaceKindEnum.default('native-hillside'),
   colorHex: z.string().optional(),
+  dtmGrid: SiteGradeDtmGridSchema.optional(),
   slopeAxis: z.enum(['z', 'x']).default('z'),
   slopeProfile: z.array(GradeSlopeProfilePointSchema).optional(),
   slopePct: z.number().min(-100).max(100).default(5),
@@ -98,6 +136,7 @@ export function buildSurfacesSiteGradeGeometry(
     polygon: node.polygon,
     surfaceKind: node.surfaceKind as SiteGradeSurfaceKind,
     colorHex: node.colorHex,
+    dtmGrid: node.dtmGrid,
     slopeAxis: node.slopeAxis,
     slopeProfile: node.slopeProfile,
     slopePct: node.slopePct,
@@ -170,6 +209,7 @@ export const surfacesSiteGradeRenderDefinition: NodeDefinition<typeof SurfacesSi
       n.polygon,
       n.surfaceKind,
       n.colorHex,
+      hashDtmGridKey(n.dtmGrid),
       n.slopeAxis,
       n.slopeProfile,
       n.slopePct,

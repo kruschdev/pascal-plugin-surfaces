@@ -532,14 +532,16 @@ export const ROOF_PITCH_MULTIPLIERS: Readonly<Record<string, number>> = {
 }
 
 export function pitchMultiplierFromDeg(pitchDeg: number): number {
-  const clamped = Math.max(0, Math.min(65, pitchDeg))
+  const safe = Number.isFinite(pitchDeg) ? pitchDeg : 0
+  const clamped = Math.max(0, Math.min(65, safe))
   const rad = (clamped * Math.PI) / 180
   const cos = Math.cos(rad)
   return cos > 0.1 ? round3(1 / cos) : 2.0
 }
 
 export function riseOver12FromDeg(pitchDeg: number): number {
-  const clamped = Math.max(0, Math.min(65, pitchDeg))
+  const safe = Number.isFinite(pitchDeg) ? pitchDeg : 0
+  const clamped = Math.max(0, Math.min(65, safe))
   return round2(Math.tan((clamped * Math.PI) / 180) * 12)
 }
 
@@ -672,6 +674,21 @@ export type SiteGradeFlatPad = {
   readonly maxZ: number
   readonly elevationY: number
   readonly blendM?: number
+}
+
+export type SiteGradeDtmGrid = {
+  readonly source?: string
+  readonly minX: number
+  readonly minZ: number
+  readonly stepXM?: number
+  readonly stepZM?: number
+  readonly stepM: number
+  readonly nx: number
+  readonly nz: number
+  readonly datumElevM?: number
+  readonly minRelM?: number
+  readonly maxRelM?: number
+  readonly elevationsRelM: readonly number[]
 }
 
 export type WallGradeProfilePoint = {

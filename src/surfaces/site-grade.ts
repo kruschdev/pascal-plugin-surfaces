@@ -10,6 +10,7 @@ import {
   type GradeSlopeProfilePoint,
   SITE_GRADE_UNIT_COST_USD_PER_SQFT,
   SQM_TO_SQFT,
+  type SiteGradeDtmGrid,
   type SiteGradeFlatPad,
   type SiteGradeSurfaceKind,
   type Vec2,
@@ -21,6 +22,8 @@ import {
 export type SiteGradeSpec = {
   readonly polygon: readonly Vec2[]
   readonly surfaceKind?: SiteGradeSurfaceKind
+  /** Optional USGS 3DEP / LiDAR bare-earth Digital Terrain Model regular grid. */
+  readonly dtmGrid?: SiteGradeDtmGrid
   readonly slopeAxis?: 'z' | 'x'
   /** Ordered elevation contour stations along `slopeAxis` (world meters). */
   readonly slopeProfile?: readonly GradeSlopeProfilePoint[]
@@ -36,6 +39,9 @@ export type SiteGradeSpec = {
   readonly flatPads?: readonly SiteGradeFlatPad[]
   /** Bottom earth-skirt datum elevation in meters (e.g. street/reservoir base). */
   readonly baseDatumY?: number
+  readonly gridResolutionM?: number
+  readonly showContours?: boolean
+  readonly contourIntervalM?: number
 }
 
 export type SiteGradeMetrics = {
@@ -62,6 +68,357 @@ function safeCoord(v: unknown, fallback = 0): number {
 function smoothstep01(t: number): number {
   const c = Math.max(0, Math.min(1, t))
   return c * c * (3 - 2 * c)
+}
+
+/**
+ * Sample relative elevation `Y` (meters) from a regular bare-earth DTM grid (`SiteGradeDtmGrid`)
+ * at world `(x, z)` using clamped bilinear interpolation.
+ *
+ * Grid layout convention: row-major `iz * nx + ix`, where `ix` advances along `+X` from `minX`
+ * by `stepXM ?? stepM`, and `iz` advances along `+Z` from `minZ` by `stepZM ?? stepM`.
+ * Returns `null` if the grid or query coordinates are malformed, non-finite, or undersized.
+ */
+export function sampleDtmGridElevation(
+  grid: SiteGradeDtmGrid | null | undefined,
+  x: number,
+  z: number,
+): number | null {
+  if (!grid || typeof grid !== 'object') return null
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null
+  if (!Number.isFinite(grid.minX) || !Number.isFinite(grid.minZ)) return null
+  if (!Number.isInteger(grid.nx) || !Number.isInteger(grid.nz) || grid.nx < 2 || grid.nz < 2) {
+    return null
+  }
+
+  const stepXM =
+    typeof grid.stepXM === 'number' && Number.isFinite(grid.stepXM) && grid.stepXM > 1e-6
+      ? grid.stepXM
+      : typeof grid.stepM === 'number' && Number.isFinite(grid.stepM) && grid.stepM > 1e-6
+        ? grid.stepM
+        : NaN
+  const stepZM =
+    typeof grid.stepZM === 'number' && Number.isFinite(grid.stepZM) && grid.stepZM > 1e-6
+      ? grid.stepZM
+      : typeof grid.stepM === 'number' && Number.isFinite(grid.stepM) && grid.stepM > 1e-6
+        ? grid.stepM
+        : NaN
+  if (!Number.isFinite(stepXM) || !Number.isFinite(stepZM)) return null
+
+  const elevs = grid.elevationsRelM
+  const expectedCount = grid.nx * grid.nz
+  if (!Array.isArray(elevs) || elevs.length < expectedCount) return null
+
+  const maxIx = grid.nx - 1
+  const maxIz = grid.nz - 1
+  const fx = Math.max(0, Math.min(maxIx, (x - grid.minX) / stepXM))
+  const fz = Math.max(0, Math.min(maxIz, (z - grid.minZ) / stepZM))
+
+  const ix0 = Math.min(maxIx - 1, Math.floor(fx))
+  const iz0 = Math.min(maxIz - 1, Math.floor(fz))
+  const ix1 = ix0 + 1
+  const iz1 = iz0 + 1
+
+  const tx = Math.max(0, Math.min(1, fx - ix0))
+  const tz = Math.max(0, Math.min(1, fz - iz0))
+
+  const e00 = elevs[iz0 * grid.nx + ix0]
+  const e10 = elevs[iz0 * grid.nx + ix1]
+  const e01 = elevs[iz1 * grid.nx + ix0]
+  const e11 = elevs[iz1 * grid.nx + ix1]
+  if (
+    typeof e00 !== 'number' ||
+    typeof e10 !== 'number' ||
+    typeof e01 !== 'number' ||
+    typeof e11 !== 'number' ||
+    !Number.isFinite(e00) ||
+    !Number.isFinite(e10) ||
+    !Number.isFinite(e01) ||
+    !Number.isFinite(e11)
+  ) {
+    return null
+  }
+
+  const e0 = e00 + (e10 - e00) * tx
+  const e1 = e01 + (e11 - e01) * tx
+  const y = e0 + (e1 - e0) * tz
+  return Number.isFinite(y) ? y : null
+}
+
+function round6(v: number): number {
+  return Math.round(v * 1_000_000) / 1_000_000
+}
+
+function isValidDtmGrid(grid: SiteGradeDtmGrid | null | undefined): grid is SiteGradeDtmGrid {
+  if (!grid || typeof grid !== 'object') return false
+  if (!Number.isFinite(grid.minX) || !Number.isFinite(grid.minZ)) return false
+  if (!Number.isInteger(grid.nx) || !Number.isInteger(grid.nz) || grid.nx < 2 || grid.nz < 2) return false
+  const stepXM =
+    typeof grid.stepXM === 'number' && Number.isFinite(grid.stepXM) && grid.stepXM > 1e-6
+      ? grid.stepXM
+      : typeof grid.stepM === 'number' && Number.isFinite(grid.stepM) && grid.stepM > 1e-6
+        ? grid.stepM
+        : NaN
+  const stepZM =
+    typeof grid.stepZM === 'number' && Number.isFinite(grid.stepZM) && grid.stepZM > 1e-6
+      ? grid.stepZM
+      : typeof grid.stepM === 'number' && Number.isFinite(grid.stepM) && grid.stepM > 1e-6
+        ? grid.stepM
+        : NaN
+  if (!Number.isFinite(stepXM) || !Number.isFinite(stepZM)) return false
+  const expectedCount = grid.nx * grid.nz
+  if (!Array.isArray(grid.elevationsRelM) || grid.elevationsRelM.length < expectedCount) return false
+  // Require at least one valid 2x2 bilinear cell so sampleDtmGridElevation can actually evaluate terrain
+  for (let iz = 0; iz < grid.nz - 1; iz += 1) {
+    for (let ix = 0; ix < grid.nx - 1; ix += 1) {
+      const e00 = grid.elevationsRelM[iz * grid.nx + ix]
+      const e10 = grid.elevationsRelM[iz * grid.nx + ix + 1]
+      const e01 = grid.elevationsRelM[(iz + 1) * grid.nx + ix]
+      const e11 = grid.elevationsRelM[(iz + 1) * grid.nx + ix + 1]
+      if (
+        typeof e00 === 'number' &&
+        typeof e10 === 'number' &&
+        typeof e01 === 'number' &&
+        typeof e11 === 'number' &&
+        Number.isFinite(e00) &&
+        Number.isFinite(e10) &&
+        Number.isFinite(e01) &&
+        Number.isFinite(e11)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Builds a clean regular bare-earth `SiteGradeDtmGrid` from ASPRS LAS/3DEP point tuples
+ * `[x, yRel, z, tag]`, filtering strictly to `tag === 2` (ASPRS Class 2 Bare-Earth Ground)
+ * and interpolating each grid node via finite-guarded inverse-distance weighting (IDW).
+ */
+export function buildDtmGridFromGroundPoints(
+  points: readonly [number, number, number, number][],
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  stepM = 1.0,
+): SiteGradeDtmGrid | null {
+  if (!Array.isArray(points) || points.length === 0 || !bounds || typeof bounds !== 'object') {
+    return null
+  }
+  if (
+    !Number.isFinite(bounds.minX) ||
+    !Number.isFinite(bounds.maxX) ||
+    !Number.isFinite(bounds.minZ) ||
+    !Number.isFinite(bounds.maxZ)
+  ) {
+    return null
+  }
+
+  const minX = safeCoord(Math.min(bounds.minX, bounds.maxX))
+  const maxX = safeCoord(Math.max(bounds.minX, bounds.maxX))
+  const minZ = safeCoord(Math.min(bounds.minZ, bounds.maxZ))
+  const maxZ = safeCoord(Math.max(bounds.minZ, bounds.maxZ))
+  const spanX = maxX - minX
+  const spanZ = maxZ - minZ
+  if (spanX < 1e-3 || spanZ < 1e-3) return null
+
+  const cleanStepM =
+    typeof stepM === 'number' && Number.isFinite(stepM) ? Math.max(0.25, Math.min(50, stepM)) : 1.0
+
+  const rawGroundPts: [number, number, number][] = []
+  for (const pt of points) {
+    if (!Array.isArray(pt) || pt.length < 4) continue
+    const [px, py, pz, tag] = pt
+    if (tag !== 2) continue
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue
+    rawGroundPts.push([safeCoord(px), safeCoord(py), safeCoord(pz)])
+  }
+  if (rawGroundPts.length === 0) return null
+
+  // Clamp maximum grid dimension to 256x256 to prevent pathological memory allocation
+  const nx = Math.max(2, Math.min(256, Math.ceil(spanX / cleanStepM) + 1))
+  const nz = Math.max(2, Math.min(256, Math.ceil(spanZ / cleanStepM) + 1))
+  const stepXM = spanX / (nx - 1)
+  const stepZM = spanZ / (nz - 1)
+
+  // Spatially bin very dense point clouds (> 4096 pts) over a padded neighborhood around bounds
+  // so distant off-site tile points never collapse into parcel-perimeter bins.
+  let groundPts = rawGroundPts
+  if (rawGroundPts.length > 4096) {
+    const padX = Math.max(cleanStepM * 4, spanX * 0.25)
+    const padZ = Math.max(cleanStepM * 4, spanZ * 0.25)
+    const nearPts = rawGroundPts.filter(
+      ([px, , pz]) =>
+        px >= minX - padX && px <= maxX + padX && pz >= minZ - padZ && pz <= maxZ + padZ,
+    )
+    const activePts = nearPts.length > 0 ? nearPts : rawGroundPts
+    let pMinX = Infinity
+    let pMaxX = -Infinity
+    let pMinZ = Infinity
+    let pMaxZ = -Infinity
+    for (const [px, , pz] of activePts) {
+      if (px < pMinX) pMinX = px
+      if (px > pMaxX) pMaxX = px
+      if (pz < pMinZ) pMinZ = pz
+      if (pz > pMaxZ) pMaxZ = pz
+    }
+    const pSpanX = Math.max(1e-3, pMaxX - pMinX)
+    const pSpanZ = Math.max(1e-3, pMaxZ - pMinZ)
+    const binNx = Math.min(64, Math.max(8, nx))
+    const binNz = Math.min(64, Math.max(8, nz))
+    const bins = new Map<number, [number, number, number, number]>()
+    for (const [px, py, pz] of activePts) {
+      const bx = Math.max(0, Math.min(binNx - 1, Math.floor(((px - pMinX) / pSpanX) * binNx)))
+      const bz = Math.max(0, Math.min(binNz - 1, Math.floor(((pz - pMinZ) / pSpanZ) * binNz)))
+      const key = bz * binNx + bx
+      const prev = bins.get(key)
+      if (prev) {
+        prev[0] += px
+        prev[1] += py
+        prev[2] += pz
+        prev[3] += 1
+      } else {
+        bins.set(key, [px, py, pz, 1])
+      }
+    }
+    groundPts = []
+    for (const [sx, sy, sz, count] of bins.values()) {
+      groundPts.push([sx / count, sy / count, sz / count])
+    }
+  }
+
+  const elevationsRelM = new Array<number>(nx * nz)
+  let minRelM = Infinity
+  let maxRelM = -Infinity
+  const epsSq = 1e-4
+
+  for (let iz = 0; iz < nz; iz += 1) {
+    const gz = minZ + iz * stepZM
+    for (let ix = 0; ix < nx; ix += 1) {
+      const gx = minX + ix * stepXM
+      let wSum = 0
+      let ySum = 0
+      let exactY: number | null = null
+
+      for (let k = 0; k < groundPts.length; k += 1) {
+        const gp = groundPts[k]!
+        const dx = gx - gp[0]
+        const dz = gz - gp[2]
+        const distSq = dx * dx + dz * dz
+        if (distSq < 1e-8) {
+          exactY = gp[1]
+          break
+        }
+        const w = 1 / (distSq + epsSq)
+        wSum += w
+        ySum += w * gp[1]
+      }
+
+      const cellY = exactY !== null ? exactY : wSum > 0 ? round3(ySum / wSum) : 0
+      const safeY = Number.isFinite(cellY) ? round3(cellY) : 0
+      elevationsRelM[iz * nx + ix] = safeY
+      if (safeY < minRelM) minRelM = safeY
+      if (safeY > maxRelM) maxRelM = safeY
+    }
+  }
+
+  return {
+    source: 'usgs-3dep-ground-idw',
+    minX: round3(minX),
+    minZ: round3(minZ),
+    stepXM: round6(stepXM),
+    stepZM: round6(stepZM),
+    stepM: round6(cleanStepM),
+    nx,
+    nz,
+    minRelM: Number.isFinite(minRelM) ? round3(minRelM) : 0,
+    maxRelM: Number.isFinite(maxRelM) ? round3(maxRelM) : 0,
+    elevationsRelM,
+  }
+}
+
+export type UsgsDtmSiteGradeInput = {
+  readonly polygon: readonly Vec2[]
+  readonly dtmGrid?: SiteGradeDtmGrid | null
+  readonly groundPoints?: readonly [number, number, number, number][]
+  readonly flatPads?: readonly SiteGradeFlatPad[]
+  readonly surfaceKind?: SiteGradeSurfaceKind
+  readonly gridResolutionM?: number
+  readonly showContours?: boolean
+  readonly contourIntervalM?: number
+  readonly baseDatumY?: number
+}
+
+/**
+ * Constructs a complete `SiteGradeSpec` backed by either a precomputed USGS 3DEP `SiteGradeDtmGrid`
+ * or raw `[x, yRel, z, tag]` LiDAR ground points, automatically deriving polygon bounds and
+ * a safe earth-skirt `baseDatumY` when omitted.
+ */
+export function buildSiteGradeFromUsgsDtm(input: UsgsDtmSiteGradeInput): SiteGradeSpec {
+  const poly: Vec2[] = Array.isArray(input.polygon)
+    ? input.polygon.map((p) => [safeCoord(p?.[0], 0), safeCoord(p?.[1], 0)])
+    : []
+
+  let resolvedGrid: SiteGradeDtmGrid | undefined = isValidDtmGrid(input.dtmGrid)
+    ? input.dtmGrid
+    : undefined
+
+  if (!resolvedGrid && Array.isArray(input.groundPoints) && input.groundPoints.length > 0 && poly.length >= 3) {
+    let minX = Infinity
+    let maxX = -Infinity
+    let minZ = Infinity
+    let maxZ = -Infinity
+    for (const [px, pz] of poly) {
+      if (px < minX) minX = px
+      if (px > maxX) maxX = px
+      if (pz < minZ) minZ = pz
+      if (pz > maxZ) maxZ = pz
+    }
+    const stepM =
+      typeof input.gridResolutionM === 'number' && Number.isFinite(input.gridResolutionM)
+        ? Math.max(0.35, Math.min(10, input.gridResolutionM))
+        : 1.0
+    const built = buildDtmGridFromGroundPoints(input.groundPoints, { minX, maxX, minZ, maxZ }, stepM)
+    if (built) resolvedGrid = built
+  }
+
+  let defaultBaseDatumY = -1.0
+  if (resolvedGrid) {
+    if (typeof resolvedGrid.minRelM === 'number' && Number.isFinite(resolvedGrid.minRelM)) {
+      defaultBaseDatumY = round3(resolvedGrid.minRelM - 1.0)
+    } else {
+      let minElev = Infinity
+      const cellCount = resolvedGrid.nx * resolvedGrid.nz
+      for (let i = 0; i < cellCount; i += 1) {
+        const v = resolvedGrid.elevationsRelM[i]
+        if (typeof v === 'number' && Number.isFinite(v) && v < minElev) {
+          minElev = v
+        }
+      }
+      if (Number.isFinite(minElev)) {
+        defaultBaseDatumY = round3(minElev - 1.0)
+      }
+    }
+  }
+
+  return {
+    polygon: poly,
+    surfaceKind: input.surfaceKind ?? 'native-hillside',
+    ...(resolvedGrid ? { dtmGrid: resolvedGrid } : {}),
+    slopePct: 0,
+    originElevationY: 0,
+    ...(Array.isArray(input.flatPads) && input.flatPads.length > 0 ? { flatPads: input.flatPads } : {}),
+    baseDatumY:
+      typeof input.baseDatumY === 'number' && Number.isFinite(input.baseDatumY)
+        ? input.baseDatumY
+        : defaultBaseDatumY,
+    ...(typeof input.gridResolutionM === 'number' && Number.isFinite(input.gridResolutionM)
+      ? { gridResolutionM: Math.max(0.35, Math.min(3.0, input.gridResolutionM)) }
+      : {}),
+    ...(typeof input.showContours === 'boolean' ? { showContours: input.showContours } : {}),
+    ...(typeof input.contourIntervalM === 'number' && Number.isFinite(input.contourIntervalM)
+      ? { contourIntervalM: Math.max(0.15, Math.min(5.0, input.contourIntervalM)) }
+      : {}),
+  }
 }
 
 export function pointInSimplePolygon2D(x: number, z: number, poly: readonly Vec2[]): boolean {
@@ -108,23 +465,23 @@ export function pointInOrOnSimplePolygon2D(
 ): boolean {
   if (!Number.isFinite(x) || !Number.isFinite(z) || !Array.isArray(poly) || poly.length < 3) return false
   const safeEps = Number.isFinite(eps) ? Math.max(0, eps) : 1e-6
-  const sx = safeCoord(x, 0)
-  const sz = safeCoord(z, 0)
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const xi = safeCoord(poly[i]?.[0], 0)
     const zi = safeCoord(poly[i]?.[1], 0)
     const xj = safeCoord(poly[j]?.[0], 0)
     const zj = safeCoord(poly[j]?.[1], 0)
-    if (pointOnSegment2D(sx, sz, xi, zi, xj, zj, safeEps)) return true
+    if (pointOnSegment2D(x, z, xi, zi, xj, zj, safeEps)) return true
   }
-  return pointInSimplePolygon2D(sx, sz, poly)
+  return pointInSimplePolygon2D(x, z, poly)
 }
 
 /**
  * Evaluate exact terrain elevation `Y` (meters) at world `(x, z)` from a `SiteGradeSpec`.
  *
  * Resolution order:
- * 1. Piecewise-linear contour interpolation along `slopeAxis` (`slopeProfile`), OR uniform planar grade (`slopePct` + `slopeDirectionDeg`).
+ * 1. Bare-earth DTM grid (`dtmGrid`) clamped bilinear interpolation if present & valid;
+ *    otherwise piecewise-linear contour interpolation along `slopeAxis` (`slopeProfile`),
+ *    OR uniform planar grade (`slopePct` + `slopeDirectionDeg` + `originElevationY`).
  * 2. Smooth inverse-distance blending of optional `elevationPoints` spot elevations (within `8 m` influence radius).
  * 3. Smoothly blended `flatPads` (e.g. excavated garage pad or upper terrace pad) with configurable transition apron `blendM`.
  */
@@ -132,52 +489,57 @@ export function sampleSiteGradeElevation(spec: SiteGradeSpec, x: number, z: numb
   const sx = finiteOr(x, 0)
   const sz = finiteOr(z, 0)
 
+  const dtmY = spec.dtmGrid ? sampleDtmGridElevation(spec.dtmGrid, sx, sz) : null
   let y = finiteOr(spec.originElevationY, 0)
 
-  const finiteProfile = Array.isArray(spec.slopeProfile)
-    ? spec.slopeProfile.filter(
-        (p): p is GradeSlopeProfilePoint =>
-          Boolean(p) && Number.isFinite(p.axisCoord) && Number.isFinite(p.elevationY),
-      )
-    : []
-  if (finiteProfile.length >= 2) {
-    const sorted = [...finiteProfile].sort((a, b) => a.axisCoord - b.axisCoord)
-    const coord = spec.slopeAxis === 'x' ? sx : sz
-    if (coord <= sorted[0]!.axisCoord) {
-      y = sorted[0]!.elevationY
-    } else if (coord >= sorted[sorted.length - 1]!.axisCoord) {
-      y = sorted[sorted.length - 1]!.elevationY
-    } else {
-      for (let i = 0; i < sorted.length - 1; i++) {
-        const a = sorted[i]!
-        const b = sorted[i + 1]!
-        if (coord >= a.axisCoord && coord <= b.axisCoord) {
-          const span = b.axisCoord - a.axisCoord
-          const t = span > 1e-6 ? (coord - a.axisCoord) / span : 0
-          // Slight smoothstep interpolation so hillside contours curve organically like A3.10/A4.10
-          const s = 0.65 * t + 0.35 * smoothstep01(t)
-          y = a.elevationY + (b.elevationY - a.elevationY) * s
-          break
+  if (dtmY !== null && Number.isFinite(dtmY)) {
+    y = dtmY
+  } else {
+    const finiteProfile = Array.isArray(spec.slopeProfile)
+      ? spec.slopeProfile.filter(
+          (p): p is GradeSlopeProfilePoint =>
+            Boolean(p) && Number.isFinite(p.axisCoord) && Number.isFinite(p.elevationY),
+        )
+      : []
+    if (finiteProfile.length >= 2) {
+      const sorted = [...finiteProfile].sort((a, b) => a.axisCoord - b.axisCoord)
+      const coord = spec.slopeAxis === 'x' ? sx : sz
+      if (coord <= sorted[0]!.axisCoord) {
+        y = sorted[0]!.elevationY
+      } else if (coord >= sorted[sorted.length - 1]!.axisCoord) {
+        y = sorted[sorted.length - 1]!.elevationY
+      } else {
+        for (let i = 0; i < sorted.length - 1; i++) {
+          const a = sorted[i]!
+          const b = sorted[i + 1]!
+          if (coord >= a.axisCoord && coord <= b.axisCoord) {
+            const span = b.axisCoord - a.axisCoord
+            const t = span > 1e-6 ? (coord - a.axisCoord) / span : 0
+            // Slight smoothstep interpolation so hillside contours curve organically like A3.10/A4.10
+            const s = 0.65 * t + 0.35 * smoothstep01(t)
+            y = a.elevationY + (b.elevationY - a.elevationY) * s
+            break
+          }
         }
       }
-    }
-  } else if (typeof spec.slopePct === 'number' && Number.isFinite(spec.slopePct) && Math.abs(spec.slopePct) > 1e-6) {
-    const poly = spec.polygon
-    let cx = 0
-    let cz = 0
-    if (Array.isArray(poly) && poly.length > 0) {
-      for (const p of poly) {
-        cx += finiteOr(p[0], 0)
-        cz += finiteOr(p[1], 0)
+    } else if (typeof spec.slopePct === 'number' && Number.isFinite(spec.slopePct) && Math.abs(spec.slopePct) > 1e-6) {
+      const poly = spec.polygon
+      let cx = 0
+      let cz = 0
+      if (Array.isArray(poly) && poly.length > 0) {
+        for (const p of poly) {
+          cx += finiteOr(p?.[0], 0)
+          cz += finiteOr(p?.[1], 0)
+        }
+        cx /= poly.length
+        cz /= poly.length
       }
-      cx /= poly.length
-      cz /= poly.length
+      const rad = (finiteOr(spec.slopeDirectionDeg, -90) * Math.PI) / 180
+      const dx = sx - cx
+      const dz = sz - cz
+      const along = dx * Math.cos(rad) + dz * Math.sin(rad)
+      y += along * (spec.slopePct / 100)
     }
-    const rad = (finiteOr(spec.slopeDirectionDeg, -90) * Math.PI) / 180
-    const dx = sx - cx
-    const dz = sz - cz
-    const along = dx * Math.cos(rad) + dz * Math.sin(rad)
-    y += along * (spec.slopePct / 100)
   }
 
   // Optional local 3D spot elevations (smooth IDW blending)
@@ -241,7 +603,7 @@ export function sampleWallGradeProfile(
 ): number {
   if (!Array.isArray(profile) || profile.length === 0) return 0
   const sorted = [...profile]
-    .filter((p) => Number.isFinite(p.u) && Number.isFinite(p.bottomYM))
+    .filter((p): p is WallGradeProfilePoint => Boolean(p) && Number.isFinite(p.u) && Number.isFinite(p.bottomYM))
     .sort((a, b) => a.u - b.u)
   if (sorted.length === 0) return 0
   const cu = Math.max(0, Math.min(Math.max(0, lenM), finiteOr(u, 0)))
@@ -284,10 +646,16 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   const rawAreaSqm = polygonArea2D(poly)
   const planAreaSqm = Number.isFinite(rawAreaSqm) ? Math.max(0, rawAreaSqm) : 0
   const planAreaSqft = round2(planAreaSqm * SQM_TO_SQFT)
-  const minX = Math.min(...poly.map((p) => p[0]))
-  const maxX = Math.max(...poly.map((p) => p[0]))
-  const minZ = Math.min(...poly.map((p) => p[1]))
-  const maxZ = Math.max(...poly.map((p) => p[1]))
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (const [px, pz] of poly) {
+    if (px < minX) minX = px
+    if (px > maxX) maxX = px
+    if (pz < minZ) minZ = pz
+    if (pz > maxZ) maxZ = pz
+  }
   const spanX = Math.max(0.25, maxX - minX)
   const spanZ = Math.max(0.25, maxZ - minZ)
 
@@ -302,16 +670,29 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   let sumSlopeFactor = 0
   let sumDepthM = 0
   let samples = 0
+  let usedDtmCount = 0
   const baseDatumY = safeCoord(spec.baseDatumY, -1.0)
+
+  let minSamplePt: Vec2 | null = null
+  let maxSamplePt: Vec2 | null = null
 
   for (let ix = 0; ix <= nx; ix++) {
     for (let iz = 0; iz <= nz; iz++) {
       const x = minX + ix * stepX
       const z = minZ + iz * stepZ
       if (!pointInOrOnSimplePolygon2D(x, z, poly)) continue
+      if (cleanSpec.dtmGrid && sampleDtmGridElevation(cleanSpec.dtmGrid, x, z) !== null) {
+        usedDtmCount += 1
+      }
       const y = sampleSiteGradeElevation(cleanSpec, x, z)
-      if (y < minY) minY = y
-      if (y > maxY) maxY = y
+      if (y < minY) {
+        minY = y
+        minSamplePt = [x, z]
+      }
+      if (y > maxY) {
+        maxY = y
+        maxSamplePt = [x, z]
+      }
 
       const stepMagX = Math.min(0.5, stepX)
       const dxStep =
@@ -338,8 +719,14 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   }
   for (const [vx, vz] of poly) {
     const vy = sampleSiteGradeElevation(cleanSpec, vx, vz)
-    if (vy < minY) minY = vy
-    if (vy > maxY) maxY = vy
+    if (vy < minY) {
+      minY = vy
+      minSamplePt = [vx, vz]
+    }
+    if (vy > maxY) {
+      maxY = vy
+      maxSamplePt = [vx, vz]
+    }
   }
   if (samples === 0) {
     let cx = 0
@@ -363,6 +750,7 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   const verticalRiseM = Math.max(0, maxY - minY)
   const avgSlopeFactor = samples > 0 ? sumSlopeFactor / samples : 1
   const slopedAreaSqft = round2(planAreaSqft * avgSlopeFactor)
+  const hasDtm = usedDtmCount > 0
   const finiteProfile = Array.isArray(spec.slopeProfile)
     ? spec.slopeProfile.filter(
         (p): p is GradeSlopeProfilePoint =>
@@ -372,7 +760,7 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
   const hasProfile = finiteProfile.length >= 2
   const dirRad = (finiteOr(spec.slopeDirectionDeg, -90) * Math.PI) / 180
   let projSpanM = 0
-  if (!hasProfile) {
+  if (!hasDtm && !hasProfile) {
     let minProj = Infinity
     let maxProj = -Infinity
     const cosD = Math.cos(dirRad)
@@ -384,9 +772,15 @@ export function computeSiteGradeMetrics(spec: SiteGradeSpec): SiteGradeMetrics {
     }
     if (Number.isFinite(maxProj - minProj)) projSpanM = maxProj - minProj
   }
-  const runM = hasProfile
-    ? Math.max(0.5, spec.slopeAxis === 'x' ? spanX : spanZ)
-    : Math.max(0.5, projSpanM > 0.25 ? projSpanM : Math.abs(spanX * Math.cos(dirRad)) + Math.abs(spanZ * Math.sin(dirRad)))
+  const dtmRunM =
+    hasDtm && minSamplePt && maxSamplePt
+      ? Math.max(0.5, Math.hypot(maxSamplePt[0] - minSamplePt[0], maxSamplePt[1] - minSamplePt[1]))
+      : Math.max(0.5, Math.hypot(spanX, spanZ))
+  const runM = hasDtm
+    ? dtmRunM
+    : hasProfile
+      ? Math.max(0.5, spec.slopeAxis === 'x' ? spanX : spanZ)
+      : Math.max(0.5, projSpanM > 0.25 ? projSpanM : Math.abs(spanX * Math.cos(dirRad)) + Math.abs(spanZ * Math.sin(dirRad)))
   const effectiveSlopePct = round2((verticalRiseM / runM) * 100)
   const maxLocalSlopePct = round2(maxLocalSlope * 100)
   const avgDepthM = samples > 0 ? sumDepthM / samples : 0
@@ -641,9 +1035,9 @@ export function evaluateUndergroundPipeCover(
   const sz = safeCoord(run?.startXZ?.[1], 0)
   const ex = safeCoord(run?.endXZ?.[0], 0)
   const ez = safeCoord(run?.endXZ?.[1], 0)
-  const sInv = finiteOr(run.startInvertY, 0)
-  const eInv = finiteOr(run.endInvertY, 0)
-  const od = Math.max(0.02, finiteOr(run.outerDiameterM, 0.3048))
+  const sInv = finiteOr(run?.startInvertY, 0)
+  const eInv = finiteOr(run?.endInvertY, 0)
+  const od = Math.max(0.02, finiteOr(run?.outerDiameterM, 0.3048))
   const minReq = Math.max(0, finiteOr(requiredMinCoverM, 0.9144))
   const n = Math.max(2, Math.min(200, Math.round(finiteOr(samples, 24))))
   const horizLen = Math.hypot(ex - sx, ez - sz)
@@ -751,13 +1145,12 @@ export function checkUndergroundUtilityClearance(
   const daz = az2 - az1
   const dbx = bx2 - bx1
   const dbz = bz2 - bz1
+  const lenA = Math.hypot(dax, daz)
+  const lenB = Math.hypot(dbx, dbz)
   const denom = dax * dbz - daz * dbx
 
-  if (Math.abs(denom) < 1e-9) {
+  if (lenA < 1e-9 || lenB < 1e-9 || Math.abs(denom) <= 1e-6 * lenA * lenB) {
     // Check collinear / parallel shared-trench overlap (within combined horizontal outer radii)
-    const lenA = Math.hypot(dax, daz)
-    const lenB = Math.hypot(dbx, dbz)
-
     if (lenA < 1e-9 && lenB < 1e-9) {
       const dist = Math.hypot(bx1 - ax1, bz1 - az1)
       if (dist > maxPlanRadius) {
@@ -856,85 +1249,172 @@ export function checkUndergroundUtilityClearance(
     }
   }
 
-  const t = ((bx1 - ax1) * dbz - (bz1 - az1) * dbx) / denom
-  const u = ((bx1 - ax1) * daz - (bz1 - az1) * dax) / denom
-  if (t < 0 || t > 1 || u < 0 || u > 1) {
-    // Centerlines don't cross on [0,1]x[0,1], but skewed/nearly-parallel pipes can still overlap within combined outer radii
-    const samples = 24
-    let minGapM = Infinity
-    let bestPoint: Vec2 | null = null
-    for (let i = 0; i <= samples; i += 1) {
-      const ta = i / samples
-      const ax = ax1 + ta * dax
-      const az = az1 + ta * daz
-      const proj = projectPointToSegment2D(ax, az, bx1, bz1, bx2, bz2)
-      if (proj.dist < maxPlanRadius) {
-        const aBot = aStartInv + (aEndInv - aStartInv) * ta
-        const bBot = bStartInv + (bEndInv - bStartInv) * proj.param
-        const gap = Math.max(aBot - (bBot + odB), bBot - (aBot + odA))
-        if (gap < minGapM) {
-          minGapM = gap
-          bestPoint = [round3(ax), round3(az)]
-        }
-      }
-      const ub = i / samples
-      const bx = bx1 + ub * dbx
-      const bz = bz1 + ub * dbz
-      const projA = projectPointToSegment2D(bx, bz, ax1, az1, ax2, az2)
-      if (projA.dist < maxPlanRadius) {
-        const aBot = aStartInv + (aEndInv - aStartInv) * projA.param
-        const bBot = bStartInv + (bEndInv - bStartInv) * ub
-        const gap = Math.max(aBot - (bBot + odB), bBot - (aBot + odA))
-        if (gap < minGapM) {
-          minGapM = gap
-          bestPoint = [round3(bx), round3(bz)]
-        }
-      }
-    }
+  // Exact symmetric convex optimization over the 2D horizontal shell-overlap footprint:
+  //   Omega = { (t, u) in [0, 1]^2 : |A(t) - B(u)| <= maxPlanRadius }.
+  // Since midDiff(t, u) = aMid(t) - bMid(u) is affine and Omega is convex, extrema of midDiff
+  // lie strictly on dOmega (the 4 clipped box edges u in {0,1}, t in {0,1} plus the 2 antipodal
+  // gradient extrema on |A(t) - B(u)| = maxPlanRadius). If min(midDiff) < 0 < max(midDiff),
+  // convexity guarantees an interior 3D centerline intersection (gap = -0.5 * (odA + odB)).
+  const tCross = ((bx1 - ax1) * dbz - (bz1 - az1) * dbx) / denom
+  const uCross = ((bx1 - ax1) * daz - (bz1 - az1) * dax) / denom
+  const centerlinesCross = tCross >= 0 && tCross <= 1 && uCross >= 0 && uCross <= 1
 
-    if (bestPoint !== null && Number.isFinite(minGapM)) {
-      const hasConflict = minGapM < minReq
-      return {
-        crossesInPlan: true,
-        hasConflict,
-        crossingPointXZ: bestPoint,
-        verticalClearanceM: round3(minGapM),
-        requiredVerticalClearanceM: round3(minReq),
-        reason: hasConflict
-          ? `${runA.trade}/${runB.trade} near-parallel trench overlap at (${bestPoint[0]}, ${bestPoint[1]}) has ${round3(minGapM)}m vertical clearance (< ${round3(minReq)}m required) — RFI/reroute required`
-          : `${runA.trade}/${runB.trade} near-parallel trench overlap clears by ${round3(minGapM)}m`,
-      }
-    }
+  const daY = aEndInv - aStartInv
+  const dbY = bEndInv - bStartInv
+  const halfSumOd = 0.5 * (odA + odB)
 
-    return {
-      crossesInPlan: false,
-      hasConflict: false,
-      crossingPointXZ: null,
-      verticalClearanceM: null,
-      requiredVerticalClearanceM: round3(minReq),
-      reason: 'Runs do not intersect in plan',
+  let minGapM = Infinity
+  let bestPoint: Vec2 | null = null
+  let minMid = Infinity
+  let minMidPair: [number, number] | null = null
+  let maxMid = -Infinity
+  let maxMidPair: [number, number] | null = null
+
+  const considerPair = (ta: number, ub: number, preferIfTie = false): void => {
+    if (ta < -1e-9 || ta > 1 + 1e-9 || ub < -1e-9 || ub > 1 + 1e-9) return
+    const cta = Math.max(0, Math.min(1, ta))
+    const cub = Math.max(0, Math.min(1, ub))
+    const ax = ax1 + cta * dax
+    const az = az1 + cta * daz
+    const bx = bx1 + cub * dbx
+    const bz = bz1 + cub * dbz
+    if (Math.hypot(ax - bx, az - bz) > maxPlanRadius + 1e-6) return
+    const aMid = aStartInv + daY * cta + 0.5 * odA
+    const bMid = bStartInv + dbY * cub + 0.5 * odB
+    const md = aMid - bMid
+    if (md < minMid) {
+      minMid = md
+      minMidPair = [cta, cub]
+    }
+    if (md > maxMid) {
+      maxMid = md
+      maxMidPair = [cta, cub]
+    }
+    const gap = Math.abs(md) - halfSumOd
+    if (gap < minGapM - 1e-9 || (preferIfTie && bestPoint === null)) {
+      minGapM = gap
+      bestPoint = [round3(0.5 * (ax + bx)), round3(0.5 * (az + bz))]
     }
   }
 
-  const cx = round3(ax1 + t * dax)
-  const cz = round3(az1 + t * daz)
-  const aBot = aStartInv + (aEndInv - aStartInv) * t
-  const aTop = aBot + odA
-  const bBot = bStartInv + (bEndInv - bStartInv) * u
-  const bTop = bBot + odB
+  // 1. Seed with exact centerline crossing when present
+  if (centerlinesCross) {
+    considerPair(tCross, uCross, true)
+  }
 
-  // Positive gap = clear vertical separation; negative = vertical shell overlap
-  const gapM = Math.max(aBot - bTop, bBot - aTop)
-  const hasConflict = gapM < minReq
+  // 2. Clip all four edges of [0, 1]^2 against |A(t) - B(u)| <= maxPlanRadius
+  const lenASq = lenA * lenA
+  for (const [bpx, bpz, uConst] of [
+    [bx1, bz1, 0],
+    [bx2, bz2, 1],
+  ] as const) {
+    const ox = ax1 - bpx
+    const oz = az1 - bpz
+    const bCoeff = 2 * (ox * dax + oz * daz)
+    const cCoeff = ox * ox + oz * oz - maxPlanRadius * maxPlanRadius
+    const disc = bCoeff * bCoeff - 4 * lenASq * cCoeff
+    if (disc >= 0) {
+      const sqrtD = Math.sqrt(disc)
+      const tLo = Math.max(0, (-bCoeff - sqrtD) / (2 * lenASq))
+      const tHi = Math.min(1, (-bCoeff + sqrtD) / (2 * lenASq))
+      if (tHi >= tLo - 1e-12) {
+        considerPair(tLo, uConst)
+        considerPair(tHi, uConst)
+      }
+    }
+  }
+
+  const lenBSq = lenB * lenB
+  for (const [apx, apz, tConst] of [
+    [ax1, az1, 0],
+    [ax2, az2, 1],
+  ] as const) {
+    const ox = bx1 - apx
+    const oz = bz1 - apz
+    const bCoeff = 2 * (ox * dbx + oz * dbz)
+    const cCoeff = ox * ox + oz * oz - maxPlanRadius * maxPlanRadius
+    const disc = bCoeff * bCoeff - 4 * lenBSq * cCoeff
+    if (disc >= 0) {
+      const sqrtD = Math.sqrt(disc)
+      const uLo = Math.max(0, (-bCoeff - sqrtD) / (2 * lenBSq))
+      const uHi = Math.min(1, (-bCoeff + sqrtD) / (2 * lenBSq))
+      if (uHi >= uLo - 1e-12) {
+        considerPair(tConst, uLo)
+        considerPair(tConst, uHi)
+      }
+    }
+  }
+
+  // Also check orthogonal projections of all 4 segment endpoints in case |grad| = 0
+  for (const [ta, ax, az] of [
+    [0, ax1, az1],
+    [1, ax2, az2],
+  ] as const) {
+    const proj = projectPointToSegment2D(ax, az, bx1, bz1, bx2, bz2)
+    if (proj.dist <= maxPlanRadius + 1e-9) considerPair(ta, proj.param)
+  }
+  for (const [ub, bx, bz] of [
+    [0, bx1, bz1],
+    [1, bx2, bz2],
+  ] as const) {
+    const proj = projectPointToSegment2D(bx, bz, ax1, az1, ax2, az2)
+    if (proj.dist <= maxPlanRadius + 1e-9) considerPair(proj.param, ub)
+  }
+
+  // 3. Evaluate antipodal gradient extrema on the smooth circle |A(t) - B(u)| = maxPlanRadius
+  const gx = (daY * dbz - dbY * daz) / denom
+  const gz = (-daY * dbx + dbY * dax) / denom
+  const gNorm = Math.hypot(gx, gz)
+  if (gNorm > 1e-12) {
+    for (const sign of [-1, 1] as const) {
+      const vx = sign * maxPlanRadius * (gx / gNorm)
+      const vz = sign * maxPlanRadius * (gz / gNorm)
+      const tExt = tCross + (vx * dbz - vz * dbx) / denom
+      const uExt = uCross + (vx * daz - vz * dax) / denom
+      if (tExt >= 0 && tExt <= 1 && uExt >= 0 && uExt <= 1) {
+        considerPair(tExt, uExt)
+      }
+    }
+  }
+
+  // Also check boundary intersections of |A(t) - B(u)| = maxPlanRadius along the interior line projections
+  // when neither antipodal point lands inside [0, 1]^2 (covered by step 2 + step 4 below).
+  // 4. Convex chord zero-crossing: if midDiff changes sign inside Omega, midDiff === 0 occurs on the chord!
+  if (minMidPair && maxMidPair && minMid < 0 && maxMid > 0 && maxMid - minMid > 1e-12) {
+    const alpha = -minMid / (maxMid - minMid)
+    const tZero = minMidPair[0] + alpha * (maxMidPair[0] - minMidPair[0])
+    const uZero = minMidPair[1] + alpha * (maxMidPair[1] - minMidPair[1])
+    considerPair(tZero, uZero)
+  }
+
+  if (bestPoint !== null && Number.isFinite(minGapM)) {
+    const rawPt = bestPoint as Vec2
+    const crossX = round3(ax1 + tCross * dax)
+    const crossZ = round3(az1 + tCross * daz)
+    const pt: Vec2 =
+      centerlinesCross && Math.hypot(rawPt[0] - crossX, rawPt[1] - crossZ) <= maxPlanRadius + 0.01
+        ? [crossX, crossZ]
+        : rawPt
+    const hasConflict = minGapM < minReq
+    const kindLabel = centerlinesCross ? 'crossing' : 'near-parallel trench overlap'
+    return {
+      crossesInPlan: true,
+      hasConflict,
+      crossingPointXZ: pt,
+      verticalClearanceM: round3(minGapM),
+      requiredVerticalClearanceM: round3(minReq),
+      reason: hasConflict
+        ? `${runA.trade}/${runB.trade} ${kindLabel} at (${pt[0]}, ${pt[1]}) has ${round3(minGapM)}m vertical clearance (< ${round3(minReq)}m required) — RFI/reroute required`
+        : `${runA.trade}/${runB.trade} ${kindLabel} clears by ${round3(minGapM)}m`,
+    }
+  }
 
   return {
-    crossesInPlan: true,
-    hasConflict,
-    crossingPointXZ: [cx, cz],
-    verticalClearanceM: round3(gapM),
+    crossesInPlan: false,
+    hasConflict: false,
+    crossingPointXZ: null,
+    verticalClearanceM: null,
     requiredVerticalClearanceM: round3(minReq),
-    reason: hasConflict
-      ? `${runA.trade}/${runB.trade} crossing at (${cx}, ${cz}) has ${round3(gapM)}m vertical clearance (< ${round3(minReq)}m required) — RFI/reroute required`
-      : `${runA.trade}/${runB.trade} crossing clears by ${round3(gapM)}m`,
+    reason: 'Runs do not intersect in plan',
   }
 }
