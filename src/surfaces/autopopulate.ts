@@ -877,9 +877,48 @@ export function planSurfacesAutoPopulate(
       // Blueprint-driven Countertops, Waterfall Islands, Vanities & Fireplace Hearths
       if (includeCountertops && !roomPlan.skipCountertop) {
         const bpCounters: readonly BlueprintCounterSpec[] | undefined = roomPlan.countertops
+        const MIN_SLAB_LEN_M = 0.4
+        const placedCounterKeepouts: Array<{ corners: Array<[number, number]> }> = []
+        const claimedSinkKeys = new Set<string>()
+
+        const pointInPoly = (px: number, pz: number, poly: ReadonlyArray<readonly [number, number]>): boolean => {
+          if (poly.length < 3) return false
+          let inside = false
+          for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+            const xi = poly[i]![0]
+            const zi = poly[i]![1]
+            const xj = poly[j]![0]
+            const zj = poly[j]![1]
+            const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi || 1e-12) + xi
+            if (intersect) inside = !inside
+          }
+          return inside
+        }
+
+        const buildSlabObbCorners = (
+          cxM: number,
+          czM: number,
+          yawRad: number,
+          lenM: number,
+          depM: number,
+        ): Array<[number, number]> => {
+          const ux = Math.cos(yawRad)
+          const uz = -Math.sin(yawRad)
+          const vx = Math.sin(yawRad)
+          const vz = Math.cos(yawRad)
+          const hl = lenM / 2
+          const hd = depM / 2
+          return [
+            [cxM - hl * ux - hd * vx, czM - hl * uz - hd * vz],
+            [cxM + hl * ux - hd * vx, czM + hl * uz - hd * vz],
+            [cxM + hl * ux + hd * vx, czM + hl * uz + hd * vz],
+            [cxM - hl * ux + hd * vx, czM - hl * uz + hd * vz],
+          ]
+        }
+
         // Shared mathematical solver: anchor counter/vanity slabs over placed lavatory / kitchen-sink / laundry fixtures
-        // and subtract all 1D keepout intervals (showers, tubs, toilets, and doorway swings) so the slab is strictly disjoint
-        // from every FRN-CLR-02 / FRN-CLR-06 clearance prism.
+        // and subtract all 1D keepout intervals (showers, tubs, toilets, sibling counters, and doorway swings)
+        // so the slab is strictly disjoint from every FRN-CLR-02 / FRN-CLR-06 clearance prism and contained in `room.polygon`.
         const solveClearCounterSlab = (
           isKitchenLike: boolean,
           appKind: string,
@@ -888,28 +927,101 @@ export function planSurfacesAutoPopulate(
           fallbackX: number,
           fallbackZ: number,
           fallbackRot = 0,
+          allowCollinearSinkWidening = true,
         ): { x: number; z: number; rot: number; lenM: number; sinkCount: number } => {
+          const safeDesiredLenM = Math.max(
+            MIN_SLAB_LEN_M,
+            Number.isFinite(desiredLenM) ? desiredLenM : MIN_SLAB_LEN_M,
+          )
+          const safeFallbackRot = Number.isFinite(fallbackRot) ? fallbackRot : 0
           if (appKind === 'island') {
-            return { x: fallbackX, z: fallbackZ, rot: fallbackRot, lenM: desiredLenM, sinkCount: 1 }
+            placedCounterKeepouts.push({
+              corners: buildSlabObbCorners(fallbackX, fallbackZ, safeFallbackRot, safeDesiredLenM, slabDepthM),
+            })
+            return { x: fallbackX, z: fallbackZ, rot: safeFallbackRot, lenM: safeDesiredLenM, sinkCount: 1 }
           }
-          const pointInRoom = (px: number, pz: number): boolean => {
+          const pointInRoom = (px: number, pz: number): boolean => pointInPoly(px, pz, room.polygon)
+          const distToRoomBoundary = (px: number, pz: number): number => {
             const poly = room.polygon
-            if (poly.length < 3) return false
-            let inside = false
-            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-              const xi = poly[i]![0]
-              const zi = poly[i]![1]
-              const xj = poly[j]![0]
-              const zj = poly[j]![1]
-              const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi || 1e-12) + xi
-              if (intersect) inside = !inside
+            if (poly.length < 2) return Number.POSITIVE_INFINITY
+            let best = Number.POSITIVE_INFINITY
+            for (let i = 0; i < poly.length; i++) {
+              const [x1, z1] = poly[i]!
+              const [x2, z2] = poly[(i + 1) % poly.length]!
+              const dx = x2 - x1
+              const dz = z2 - z1
+              const lenSq = dx * dx + dz * dz
+              const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - x1) * dx + (pz - z1) * dz) / lenSq)) : 0
+              const d = Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz))
+              if (d < best) best = d
             }
-            return inside
+            return best
+          }
+          const matchesRoomFixtureName = (rawName: unknown): boolean => {
+            const rName = room.name.trim().toLowerCase()
+            if (rName.length === 0) return false
+            const fName = String(rawName ?? '').trim().toLowerCase()
+            if (!fName.startsWith(rName)) return false
+            const suffix = fName.slice(rName.length)
+            if (suffix.length > 0 && !/^[\s\-_:/]/.test(suffix)) return false
+            if (
+              /^[\s\-_:/]+(?:\d+|#|(?:i{2,3}|iv|vi{1,3}|ix)(?=$|[\s\-_:/])|(?:i|v|x)(?=$|[\s_:/]))/i.test(
+                suffix,
+              )
+            ) {
+              return false
+            }
+            return true
           }
           const extractYaw = (rot: unknown): number => {
             if (typeof rot === 'number' && Number.isFinite(rot)) return rot
             if (Array.isArray(rot) && typeof rot[1] === 'number' && Number.isFinite(rot[1])) return rot[1]
             return 0
+          }
+          const intersectIntervalLists = (
+            a: ReadonlyArray<[number, number]>,
+            b: ReadonlyArray<[number, number]>,
+          ): Array<[number, number]> => {
+            const out: Array<[number, number]> = []
+            for (const [a0, a1] of a) {
+              for (const [b0, b1] of b) {
+                const lo = Math.max(a0, b0)
+                const hi = Math.min(a1, b1)
+                if (hi - lo >= MIN_SLAB_LEN_M) out.push([lo, hi])
+              }
+            }
+            return out
+          }
+          const scanlineRoomUIntervals = (
+            ax: number,
+            az: number,
+            ux: number,
+            uz: number,
+            vx: number,
+            vz: number,
+            vTarget: number,
+          ): Array<[number, number]> => {
+            const poly = room.polygon
+            if (poly.length < 3) return []
+            const crossings: number[] = []
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+              const u1 = (poly[j]![0] - ax) * ux + (poly[j]![1] - az) * uz
+              const v1 = (poly[j]![0] - ax) * vx + (poly[j]![1] - az) * vz
+              const u2 = (poly[i]![0] - ax) * ux + (poly[i]![1] - az) * uz
+              const v2 = (poly[i]![0] - ax) * vx + (poly[i]![1] - az) * vz
+              if (v1 > vTarget !== v2 > vTarget) {
+                const t = (vTarget - v1) / (v2 - v1)
+                crossings.push(u1 + t * (u2 - u1))
+              }
+            }
+            crossings.sort((a, b) => a - b)
+            const spans: Array<[number, number]> = []
+            for (let k = 0; k + 1 < crossings.length; k += 2) {
+              const lo = crossings[k]! + 0.04
+              const hi = crossings[k + 1]! - 0.04
+              if (hi - lo >= MIN_SLAB_LEN_M) spans.push([lo, hi])
+            }
+            return spans
           }
 
           const hostFixtureRe = isKitchenLike
@@ -918,7 +1030,7 @@ export function planSurfacesAutoPopulate(
               ? /^(laundry-sink|clothes-washer)$/i
               : /^lavatory$/i
           const keepoutFixtureRe = /^(shower|bathtub|tub-shower-combo|water-closet|toilet|urinal|bidet)$/i
-          const hostSinks: Array<{ x: number; z: number; yaw: number }> = []
+          const hostSinks: Array<{ key: string; x: number; z: number; yaw: number; isSink: boolean }> = []
           const plumbingKeepoutBoxes: Array<{ corners: Array<[number, number]> }> = []
           const doorKeepoutBoxes: Array<{ corners: Array<[number, number]> }> = []
 
@@ -930,14 +1042,20 @@ export function planSurfacesAutoPopulate(
             if (!Number.isFinite(fp[0]) || !Number.isFinite(fp[2])) continue
             const fk = String((fn as Record<string, unknown>).fixtureKind ?? (fn as Record<string, unknown>).kind ?? '').toLowerCase()
             const fYaw = extractYaw(fn.rotation)
+            const inOtherRoom = levelRooms.some((other) => other.id !== room.id && pointInPoly(fp[0], fp[2], other.polygon))
             const inThisRoom =
               pointInRoom(fp[0], fp[2]) ||
-              String(fn.name ?? '')
-                .toLowerCase()
-                .startsWith(room.name.trim().toLowerCase())
+              (!inOtherRoom && distToRoomBoundary(fp[0], fp[2]) <= 0.3 && matchesRoomFixtureName(fn.name))
 
             if (inThisRoom && appKind !== 'hearth' && hostFixtureRe.test(fk)) {
-              hostSinks.push({ x: fp[0], z: fp[2], yaw: fYaw })
+              const sinkKey = String(fn.id ?? `${fp[0].toFixed(3)}:${fp[2].toFixed(3)}`)
+              hostSinks.push({
+                key: sinkKey,
+                x: fp[0],
+                z: fp[2],
+                yaw: fYaw,
+                isSink: !/^clothes-washer$/i.test(fk),
+              })
             } else if (keepoutFixtureRe.test(fk)) {
               const [fw, fd, accD]: [number, number, number] =
                 fk === 'bathtub' || fk === 'tub-shower-combo'
@@ -972,7 +1090,7 @@ export function planSurfacesAutoPopulate(
             const wnx = -wtz
             const wnz = wtx
             for (const op of lw.openings) {
-              if (op.kind !== 'door' && op.sillYM > 0.15) continue
+              if (op.kind !== 'door') continue
               const doorNode = nodes[op.id] as Record<string, unknown> | undefined
               const openingWidth = Math.max(0.6, op.endU - op.startU)
               const metaObj = (doorNode?.metadata as Record<string, unknown> | undefined) ?? undefined
@@ -998,36 +1116,53 @@ export function planSurfacesAutoPopulate(
             }
           }
 
-          const allKeepoutBoxes = [...plumbingKeepoutBoxes, ...doorKeepoutBoxes]
+          const hardKeepoutBoxes = [...plumbingKeepoutBoxes, ...placedCounterKeepouts]
+          const allKeepoutBoxes = [...hardKeepoutBoxes, ...doorKeepoutBoxes]
+          const unclaimedSinks = hostSinks.filter((s) => !claimedSinkKeys.has(s.key))
 
-          // Build candidate anchor frames: placed sink(s) first (with micro depth-nudges to clear adjacent-room door prisms),
+          // Build candidate anchor frames: unclaimed placed sink(s) first (with micro depth-nudges to clear adjacent-room door prisms),
           // then room-perimeter wall segments (inward-facing)
-          const anchors: Array<{ x: number; z: number; yaw: number; prefLo: number; prefHi: number; isSinkAnchor?: boolean }> = []
-          if (hostSinks.length > 0) {
-            const s0 = hostSinks[0]!
+          const anchors: Array<{
+            x: number
+            z: number
+            yaw: number
+            prefLo: number
+            prefHi: number
+            isSinkAnchor?: boolean
+            edgeHalfSpanLimit?: number
+          }> = []
+          for (let si0 = 0; si0 < unclaimedSinks.length; si0++) {
+            const s0 = unclaimedSinks[si0]!
             const ux0 = Math.cos(s0.yaw)
             const uz0 = -Math.sin(s0.yaw)
             const vx0 = Math.sin(s0.yaw)
             const vz0 = Math.cos(s0.yaw)
-            let pLo = -desiredLenM / 2
-            let pHi = desiredLenM / 2
-            for (let si = 1; si < hostSinks.length; si++) {
-              const s2 = hostSinks[si]!
-              const du = (s2.x - s0.x) * ux0 + (s2.z - s0.z) * uz0
-              const dv = (s2.x - s0.x) * vx0 + (s2.z - s0.z) * vz0
-              if (Math.abs(dv) <= 0.25 && Math.cos(s0.yaw - s2.yaw) >= 0.85 && Math.abs(du) <= 2.2) {
-                pLo = Math.min(pLo, du - 0.43)
-                pHi = Math.max(pHi, du + 0.43)
+            let pLo = -safeDesiredLenM / 2
+            let pHi = safeDesiredLenM / 2
+            if (allowCollinearSinkWidening) {
+              for (let si = 0; si < unclaimedSinks.length; si++) {
+                if (si === si0) continue
+                const s2 = unclaimedSinks[si]!
+                const du = (s2.x - s0.x) * ux0 + (s2.z - s0.z) * uz0
+                const dv = (s2.x - s0.x) * vx0 + (s2.z - s0.z) * vz0
+                if (Math.abs(dv) <= 0.25 && Math.cos(s0.yaw - s2.yaw) >= 0.85 && Math.abs(du) <= 2.2) {
+                  pLo = Math.min(pLo, du - 0.43)
+                  pHi = Math.max(pHi, du + 0.43)
+                }
               }
             }
             for (const vShift of [0, 0.06, -0.06, 0.1, -0.1]) {
               const ax = s0.x + vx0 * vShift
               const az = s0.z + vz0 * vShift
-              if (vShift !== 0 && !pointInRoom(ax, az)) continue
+              const insideAtAnchor =
+                vShift === 0
+                  ? pointInRoom(ax, az) || pointInRoom(ax + vx0 * 0.15, az + vz0 * 0.15)
+                  : pointInRoom(ax, az)
+              if (!insideAtAnchor) continue
               anchors.push({ x: ax, z: az, yaw: s0.yaw, prefLo: pLo, prefHi: pHi, isSinkAnchor: true })
             }
           }
-          if (room.polygon.length >= 3 && (hostSinks.length === 0 || allKeepoutBoxes.length > 0)) {
+          if (room.polygon.length >= 3 && (unclaimedSinks.length === 0 || allKeepoutBoxes.length > 0)) {
             const poly = room.polygon
             const edges: Array<{ mx: number; mz: number; yaw: number; len: number }> = []
             for (let ei = 0; ei < poly.length; ei++) {
@@ -1043,13 +1178,17 @@ export function planSurfacesAutoPopulate(
               let inNz = etx
               const midX = (p1[0] + p2[0]) / 2
               const midZ = (p1[1] + p2[1]) / 2
-              if ((fallbackX - midX) * inNx + (fallbackZ - midZ) * inNz < 0) {
+              if (
+                !pointInRoom(midX + inNx * 0.03, midZ + inNz * 0.03) &&
+                pointInRoom(midX - inNx * 0.03, midZ - inNz * 0.03)
+              ) {
                 inNx = -inNx
                 inNz = -inNz
               }
               const off = slabDepthM / 2 + 0.09
               const ax = midX + inNx * off
               const az = midZ + inNz * off
+              if (!pointInRoom(ax, az)) continue
               const yaw = Math.atan2(inNx, inNz)
               edges.push({ mx: ax, mz: az, yaw, len: eLen })
             }
@@ -1059,17 +1198,39 @@ export function planSurfacesAutoPopulate(
                 x: ed.mx,
                 z: ed.mz,
                 yaw: ed.yaw,
-                prefLo: -desiredLenM / 2,
-                prefHi: desiredLenM / 2,
+                prefLo: -safeDesiredLenM / 2,
+                prefHi: safeDesiredLenM / 2,
+                edgeHalfSpanLimit: Math.max(MIN_SLAB_LEN_M / 2, ed.len / 2 - 0.04),
               })
             }
           }
 
+          const countAndClaimCoveredSinks = (
+            cxM: number,
+            czM: number,
+            yawRad: number,
+            lenM: number,
+            claim: boolean,
+          ): number => {
+            const ux = Math.cos(yawRad)
+            const uz = -Math.sin(yawRad)
+            const vx = Math.sin(yawRad)
+            const vz = Math.cos(yawRad)
+            let sinkOnlyCount = 0
+            for (const hs of hostSinks) {
+              const du = (hs.x - cxM) * ux + (hs.z - czM) * uz
+              const dv = (hs.x - cxM) * vx + (hs.z - czM) * vz
+              if (Math.abs(du) <= lenM / 2 + 0.05 && Math.abs(dv) <= slabDepthM / 2 + 0.2) {
+                if (claim) claimedSinkKeys.add(hs.key)
+                if (hs.isSink) sinkOnlyCount += 1
+              }
+            }
+            return sinkOnlyCount
+          }
+
           let bestChoice: { x: number; z: number; rot: number; lenM: number; score: number } | null = null
           const keepoutPasses =
-            plumbingKeepoutBoxes.length > 0 && doorKeepoutBoxes.length > 0
-              ? [allKeepoutBoxes, plumbingKeepoutBoxes]
-              : [allKeepoutBoxes]
+            doorKeepoutBoxes.length > 0 ? [allKeepoutBoxes, hardKeepoutBoxes] : [allKeepoutBoxes]
           for (const activeKeepoutBoxes of keepoutPasses) {
             if (bestChoice) break
             for (let ai = 0; ai < anchors.length; ai++) {
@@ -1078,13 +1239,29 @@ export function planSurfacesAutoPopulate(
               const uz = -Math.sin(anc.yaw)
               const vx = Math.sin(anc.yaw)
               const vz = Math.cos(anc.yaw)
-              const polyUs = room.polygon.map(([px, pz]) => (px - anc.x) * ux + (pz - anc.z) * uz)
-              const domLo = polyUs.length >= 3 ? Math.min(...polyUs) + 0.04 : anc.prefLo
-              const domHi = polyUs.length >= 3 ? Math.max(...polyUs) - 0.04 : anc.prefHi
-              if (domHi - domLo < 0.34) continue
 
-              // Subtract all overlapping keepout intervals `[oUMin - 0.05, oUMax + 0.05]` from `[domLo, domHi]`
-              let freeSpans: Array<[number, number]> = [[domLo, domHi]]
+              let freeSpans: Array<[number, number]>
+              if (room.polygon.length >= 3) {
+                const vSamples = [-slabDepthM / 2 + 0.06, 0, slabDepthM / 2 - 0.04]
+                let bandSpans = scanlineRoomUIntervals(anc.x, anc.z, ux, uz, vx, vz, vSamples[0]!)
+                for (let vi = 1; vi < vSamples.length && bandSpans.length > 0; vi++) {
+                  bandSpans = intersectIntervalLists(
+                    bandSpans,
+                    scanlineRoomUIntervals(anc.x, anc.z, ux, uz, vx, vz, vSamples[vi]!),
+                  )
+                }
+                if (typeof anc.edgeHalfSpanLimit === 'number') {
+                  bandSpans = intersectIntervalLists(bandSpans, [
+                    [-anc.edgeHalfSpanLimit, anc.edgeHalfSpanLimit],
+                  ])
+                }
+                freeSpans = bandSpans
+              } else {
+                freeSpans = anc.prefHi - anc.prefLo >= MIN_SLAB_LEN_M ? [[anc.prefLo, anc.prefHi]] : []
+              }
+              if (freeSpans.length === 0) continue
+
+              // Subtract all overlapping keepout intervals `[oUMin - 0.05, oUMax + 0.05]` from interior `freeSpans`
               for (const kb of activeKeepoutBoxes) {
                 let oUMin = Number.POSITIVE_INFINITY
                 let oUMax = Number.NEGATIVE_INFINITY
@@ -1106,8 +1283,8 @@ export function planSurfacesAutoPopulate(
                   if (bHi <= fLo || bLo >= fHi) {
                     nextSpans.push([fLo, fHi])
                   } else {
-                    if (bLo - fLo >= 0.34) nextSpans.push([fLo, bLo])
-                    if (fHi - bHi >= 0.34) nextSpans.push([bHi, fHi])
+                    if (bLo - fLo >= MIN_SLAB_LEN_M) nextSpans.push([fLo, bLo])
+                    if (fHi - bHi >= MIN_SLAB_LEN_M) nextSpans.push([bHi, fHi])
                   }
                 }
                 freeSpans = nextSpans
@@ -1115,18 +1292,22 @@ export function planSurfacesAutoPopulate(
               }
 
               const prefCenter = (anc.prefLo + anc.prefHi) / 2
-              const prefSpan = Math.max(0.36, anc.prefHi - anc.prefLo)
+              const prefSpan = Math.max(MIN_SLAB_LEN_M, anc.prefHi - anc.prefLo)
               for (const [fLo, fHi] of freeSpans) {
                 const avail = fHi - fLo
-                if (avail < 0.34) continue
+                if (avail < MIN_SLAB_LEN_M) continue
                 const useLen = Math.min(prefSpan, avail)
                 const cLo = fLo + useLen / 2
                 const cHi = fHi - useLen / 2
                 const uMid = Math.max(cLo, Math.min(cHi, prefCenter))
-                const containsSink = Boolean(anc.isSinkAnchor) && hostSinks.length > 0 && fLo <= 0.15 && fHi >= -0.15
+                const containsSink =
+                  Boolean(anc.isSinkAnchor) &&
+                  unclaimedSinks.length > 0 &&
+                  uMid - useLen / 2 <= 0.15 &&
+                  uMid + useLen / 2 >= -0.15
                 const score =
-                  (containsSink ? 100 : anc.isSinkAnchor && hostSinks.length > 0 ? 40 : 0) +
-                  Math.min(useLen, desiredLenM) * 10 -
+                  (containsSink ? 100 : anc.isSinkAnchor && unclaimedSinks.length > 0 ? 40 : 0) +
+                  Math.min(useLen, safeDesiredLenM) * 10 -
                   Math.abs(uMid - prefCenter) * 4 -
                   ai * 0.5
                 if (!bestChoice || score > bestChoice.score) {
@@ -1138,22 +1319,51 @@ export function planSurfacesAutoPopulate(
                     score,
                   }
                 }
-                if (containsSink && useLen >= Math.min(0.65, desiredLenM)) break
+                if (containsSink && useLen >= Math.min(0.65, safeDesiredLenM)) break
               }
-              if (bestChoice && anc.isSinkAnchor && hostSinks.length > 0 && bestChoice.score >= 100) break
+              if (bestChoice && anc.isSinkAnchor && unclaimedSinks.length > 0 && bestChoice.score >= 100) break
             }
           }
 
+          const minAutoSinkCount =
+            room.roomKind === 'laundry' && !hostSinks.some((s) => s.isSink) ? 0 : 1
           if (bestChoice) {
+            const finalLenM = Math.max(MIN_SLAB_LEN_M, bestChoice.lenM)
+            placedCounterKeepouts.push({
+              corners: buildSlabObbCorners(bestChoice.x, bestChoice.z, bestChoice.rot, finalLenM, slabDepthM),
+            })
+            const coveredSinks = countAndClaimCoveredSinks(
+              bestChoice.x,
+              bestChoice.z,
+              bestChoice.rot,
+              finalLenM,
+              true,
+            )
             return {
               x: bestChoice.x,
               z: bestChoice.z,
               rot: bestChoice.rot,
-              lenM: Math.max(0.34, bestChoice.lenM),
-              sinkCount: Math.max(1, hostSinks.length),
+              lenM: finalLenM,
+              sinkCount: Math.max(minAutoSinkCount, coveredSinks),
             }
           }
-          return { x: fallbackX, z: fallbackZ, rot: fallbackRot, lenM: desiredLenM, sinkCount: Math.max(1, hostSinks.length) }
+          placedCounterKeepouts.push({
+            corners: buildSlabObbCorners(fallbackX, fallbackZ, safeFallbackRot, safeDesiredLenM, slabDepthM),
+          })
+          const fallbackCoveredSinks = countAndClaimCoveredSinks(
+            fallbackX,
+            fallbackZ,
+            safeFallbackRot,
+            safeDesiredLenM,
+            true,
+          )
+          return {
+            x: fallbackX,
+            z: fallbackZ,
+            rot: safeFallbackRot,
+            lenM: safeDesiredLenM,
+            sinkCount: Math.max(minAutoSinkCount, fallbackCoveredSinks),
+          }
         }
 
         if (bpCounters && bpCounters.length > 0) {
@@ -1177,20 +1387,84 @@ export function planSurfacesAutoPopulate(
                       ? 1.83
                       : 0.92
             const defaultDepth = app === 'island' ? 1.12 : app === 'kitchen-counter' ? 0.65 : 0.56
-            const rawLenM = Math.max(0.4, Math.min(12, spec.lengthM ?? defaultLen))
-            const depthM = Math.max(0.3, Math.min(3, spec.depthM ?? defaultDepth))
+            const hasExplicitLen = typeof spec.lengthM === 'number' && Number.isFinite(spec.lengthM)
+            const specLen = hasExplicitLen ? spec.lengthM! : defaultLen
+            const specDepth =
+              typeof spec.depthM === 'number' && Number.isFinite(spec.depthM) ? spec.depthM : defaultDepth
+            const specRot =
+              typeof spec.rotation === 'number' && Number.isFinite(spec.rotation) ? spec.rotation : 0
+            const hasValidPosition =
+              Array.isArray(spec.position) &&
+              spec.position.length >= 3 &&
+              typeof spec.position[0] === 'number' &&
+              Number.isFinite(spec.position[0]) &&
+              typeof spec.position[1] === 'number' &&
+              Number.isFinite(spec.position[1]) &&
+              typeof spec.position[2] === 'number' &&
+              Number.isFinite(spec.position[2])
+            const rawLenM = Math.max(MIN_SLAB_LEN_M, Math.min(12, specLen))
+            const depthM = Math.max(0.3, Math.min(3, specDepth))
             const elevY = app === 'hearth' ? 0.12 : 0.914
-            const solved = spec.position
-              ? {
-                  x: spec.position[0],
-                  z: spec.position[2],
-                  rot: spec.rotation ?? 0,
-                  lenM: rawLenM,
-                  sinkCount: 1,
-                }
-              : solveClearCounterSlab(isKitchen, app, rawLenM, depthM, cx, cz + idx * 1.45, spec.rotation ?? 0)
-            const pos: [number, number, number] = spec.position
-              ? [round2(spec.position[0]), round2(spec.position[1]), round2(spec.position[2])]
+            const solved = hasValidPosition
+              ? (() => {
+                  const px = spec.position![0]
+                  const pz = spec.position![2]
+                  placedCounterKeepouts.push({
+                    corners: buildSlabObbCorners(px, pz, specRot, rawLenM, depthM),
+                  })
+                  const ux = Math.cos(specRot)
+                  const uz = -Math.sin(specRot)
+                  const vx = Math.sin(specRot)
+                  const vz = Math.cos(specRot)
+                  let expSinks = 0
+                  let hasWasherInSlab = false
+                  let hasUnclaimedRoomLaundrySink = false
+                  for (const fn of Object.values(nodes)) {
+                    if (!fn || fn.visible === false || fn.type !== 'plumbing:fixture' || !belongsToLevel(nodes, fn, lvlId)) {
+                      continue
+                    }
+                    const fp = Array.isArray(fn.position) ? fn.position : null
+                    if (!fp || typeof fp[0] !== 'number' || typeof fp[2] !== 'number') continue
+                    if (!Number.isFinite(fp[0]) || !Number.isFinite(fp[2])) continue
+                    const fKey = String(fn.id ?? `${fp[0].toFixed(3)}:${fp[2].toFixed(3)}`)
+                    const fk = String((fn as Record<string, unknown>).fixtureKind ?? '').toLowerCase()
+                    if (!/^(kitchen-sink|lavatory|laundry-sink|clothes-washer)$/i.test(fk)) continue
+                    const du = (fp[0] - px) * ux + (fp[2] - pz) * uz
+                    const dv = (fp[0] - px) * vx + (fp[2] - pz) * vz
+                    if (Math.abs(du) <= rawLenM / 2 + 0.05 && Math.abs(dv) <= depthM / 2 + 0.2) {
+                      claimedSinkKeys.add(fKey)
+                      if (fk === 'clothes-washer') hasWasherInSlab = true
+                      else expSinks += 1
+                    } else if (
+                      fk === 'laundry-sink' &&
+                      !claimedSinkKeys.has(fKey) &&
+                      pointInPoly(fp[0], fp[2], room.polygon)
+                    ) {
+                      hasUnclaimedRoomLaundrySink = true
+                    }
+                  }
+                  const minExpSinks =
+                    (room.roomKind === 'laundry' && !hasUnclaimedRoomLaundrySink) || hasWasherInSlab ? 0 : 1
+                  return {
+                    x: px,
+                    z: pz,
+                    rot: specRot,
+                    lenM: rawLenM,
+                    sinkCount: Math.max(minExpSinks, expSinks),
+                  }
+                })()
+              : solveClearCounterSlab(
+                  isKitchen,
+                  app,
+                  rawLenM,
+                  depthM,
+                  cx,
+                  cz + idx * 1.45,
+                  specRot,
+                  !hasExplicitLen && bpCounters.length === 1,
+                )
+            const pos: [number, number, number] = hasValidPosition
+              ? [round2(spec.position![0]), round2(spec.position![1]), round2(spec.position![2])]
               : [round2(solved.x), elevY, round2(solved.z)]
             create.push({
               parentId: lvlId,
@@ -1211,7 +1485,7 @@ export function planSurfacesAutoPopulate(
                   ...(spec.colorHex ? { colorHex: spec.colorHex } : {}),
                 },
                 position: pos,
-                rotation: round2(spec.position ? (spec.rotation ?? 0) : solved.rot),
+                rotation: round2(hasValidPosition ? specRot : solved.rot),
                 roomName: room.name,
                 application: app,
                 slabKind,
@@ -1219,7 +1493,13 @@ export function planSurfacesAutoPopulate(
                 lengthM: round2(solved.lenM),
                 depthM: round2(depthM),
                 edgeProfile: spec.edgeProfile ?? 'eased',
-                cutoutCount: spec.cutoutCount ?? (app === 'kitchen-counter' ? 1 : app === 'hearth' ? 0 : 1),
+                cutoutCount:
+                  spec.cutoutCount ??
+                  (app === 'kitchen-counter'
+                    ? 1
+                    : app === 'hearth'
+                      ? 0
+                      : Math.max(room.roomKind === 'laundry' ? 0 : 1, Math.min(2, solved.sinkCount))),
                 overhangIn: spec.overhangIn ?? (app === 'island' ? 10 : app === 'hearth' ? 0 : isKitchen ? 1.5 : 1.0),
                 hasSupportBrackets: true,
                 sealed: true,
@@ -1240,7 +1520,7 @@ export function planSurfacesAutoPopulate(
                 ? 1.52
                 : 0.92
             const depthM = isKitchen ? 0.65 : 0.56
-            const solved = solveClearCounterSlab(isKitchen, defaultApp, baseLenM, depthM, cx, cz, 0)
+            const solved = solveClearCounterSlab(isKitchen, defaultApp, baseLenM, depthM, cx, cz, 0, true)
 
             create.push({
               parentId: lvlId,

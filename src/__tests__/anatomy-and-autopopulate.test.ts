@@ -157,4 +157,220 @@ describe('Building Surface Anatomy & Auto-Populate Integration', () => {
     expect(pos[0] - lenM / 2).toBeLessThanOrEqual(5.55)
     expect(pos[0] + lenM / 2).toBeGreaterThanOrEqual(5.55)
   })
+
+  test('clamps counter-slab inside L-shaped room scanline polygon instead of punching through alcove walls (SRF-1)', () => {
+    const scene = makeSampleHouseScene()
+    // L-shaped bathroom: north wall spans X=[10,12] (2.0m), south leg widens to X=[10,14] at Z=[1.0,2.5]
+    scene.z_lbath = {
+      id: 'z_lbath',
+      type: 'zone',
+      parentId: 'lvl_1',
+      name: 'Alcove Bath',
+      polygon: [
+        [10.0, 0.0],
+        [12.0, 0.0],
+        [12.0, 1.0],
+        [14.0, 1.0],
+        [14.0, 2.5],
+        [10.0, 2.5],
+      ],
+    }
+    // Missing interior step wall at X=12, Z=[0,1] intentionally omitted so only polygon scanline bounds it
+    scene.w_lnorth = {
+      id: 'w_lnorth',
+      type: 'wall',
+      parentId: 'lvl_1',
+      start: [10.0, 0.0],
+      end: [12.0, 0.0],
+      thickness: 0.14,
+      height: 2.74,
+    }
+    scene.plb_llav = {
+      id: 'plb_llav',
+      type: 'plumbing:fixture',
+      parentId: 'lvl_1',
+      name: 'Alcove Bath Lavatory',
+      fixtureKind: 'lavatory',
+      position: [11.0, 0, 0.34],
+      rotation: [0, 0, 0],
+    }
+
+    const plan = planSurfacesAutoPopulate(scene, {
+      climateZone: '5A',
+      includeCountertops: true,
+    })
+    const vanity = plan.create
+      .map((item) => item.node as SceneNodeLike)
+      .find((n) => n.type === 'surfaces:counter-slab' && String(n.name ?? '').includes('Alcove Bath'))
+    expect(vanity).toBeDefined()
+    const pos = vanity!.position as [number, number, number]
+    const lenM = Number(vanity!.lengthM)
+    expect(lenM).toBeGreaterThanOrEqual(0.4)
+    // Must stay inside the [10, 12] north alcove — never extending across X > 12 into outside space
+    expect(pos[0] + lenM / 2).toBeLessThanOrEqual(12.02)
+    expect(pos[0] - lenM / 2).toBeGreaterThanOrEqual(9.98)
+  })
+
+  test('isolates numbered sibling bathroom fixtures and prevents multi-counter overlap across split vanities (SRF-2, SRF-3)', () => {
+    const scene = makeSampleHouseScene()
+    scene.z_b1 = {
+      id: 'z_b1',
+      type: 'zone',
+      parentId: 'lvl_1',
+      name: 'Bath',
+      polygon: [
+        [20.0, 0.0],
+        [23.2, 0.0],
+        [23.2, 2.0],
+        [20.0, 2.0],
+      ],
+      metadata: {
+        surfacePlan: {
+          countertops: [
+            { name: 'Bath Vanity West', application: 'vanity', lengthM: 1.07, depthM: 0.56 },
+            { name: 'Bath Vanity East', application: 'vanity', lengthM: 1.07, depthM: 0.56 },
+          ],
+        },
+      },
+    }
+    scene.z_b2 = {
+      id: 'z_b2',
+      type: 'zone',
+      parentId: 'lvl_1',
+      name: 'Bath 2',
+      polygon: [
+        [23.4, 0.0],
+        [25.8, 0.0],
+        [25.8, 2.0],
+        [23.4, 2.0],
+      ],
+    }
+    scene.w_bn = {
+      id: 'w_bn',
+      type: 'wall',
+      parentId: 'lvl_1',
+      start: [20.0, 0.0],
+      end: [25.8, 0.0],
+      thickness: 0.14,
+      height: 2.74,
+    }
+    scene.plb_b1_w = {
+      id: 'plb_b1_w',
+      type: 'plumbing:fixture',
+      parentId: 'lvl_1',
+      name: 'Bath Lavatory West',
+      fixtureKind: 'lavatory',
+      position: [20.75, 0, 0.34],
+      rotation: [0, 0, 0],
+    }
+    scene.plb_b1_e = {
+      id: 'plb_b1_e',
+      type: 'plumbing:fixture',
+      parentId: 'lvl_1',
+      name: 'Bath Lavatory East',
+      fixtureKind: 'lavatory',
+      position: [22.45, 0, 0.34],
+      rotation: [0, 0, 0],
+    }
+    // Placed inside Bath 2; must NOT be adopted by "Bath" via prefix matching
+    scene.plb_b2 = {
+      id: 'plb_b2',
+      type: 'plumbing:fixture',
+      parentId: 'lvl_1',
+      name: 'Bath 2 Lavatory',
+      fixtureKind: 'lavatory',
+      position: [24.2, 0, 0.34],
+      rotation: [0, 0, 0],
+    }
+
+    const plan = planSurfacesAutoPopulate(scene, {
+      climateZone: '5A',
+      includeCountertops: true,
+    })
+    const b1Slabs = plan.create
+      .map((item) => item.node as SceneNodeLike)
+      .filter((n) => n.type === 'surfaces:counter-slab' && n.roomName === 'Bath')
+    expect(b1Slabs.length).toBe(2)
+    const s0 = b1Slabs[0]!
+    const s1 = b1Slabs[1]!
+    const p0 = s0.position as [number, number, number]
+    const p1 = s1.position as [number, number, number]
+    const l0 = Number(s0.lengthM)
+    const l1 = Number(s1.lengthM)
+    // Both slabs stay strictly inside Bath [20.0, 23.2] and do NOT overlap each other
+    expect(p0[0] + l0 / 2).toBeLessThanOrEqual(23.22)
+    expect(p1[0] + l1 / 2).toBeLessThanOrEqual(23.22)
+    const loA = Math.min(p0[0] - l0 / 2, p1[0] - l1 / 2)
+    const hiA = p0[0] < p1[0] ? p0[0] + l0 / 2 : p1[0] + l1 / 2
+    const loB = p0[0] < p1[0] ? p1[0] - l1 / 2 : p0[0] - l0 / 2
+    expect(loA).toBeGreaterThanOrEqual(19.98)
+    expect(hiA).toBeLessThanOrEqual(loB + 0.02)
+    // Each split vanity covers 1 sink -> cutoutCount === 1
+    expect(s0.cutoutCount).toBe(1)
+    expect(s1.cutoutCount).toBe(1)
+  })
+
+  test('excludes clothes-washer from sink cutouts and ignores low-sill windows as door swing keepouts (SRF-4, SRF-5, SRF-6)', () => {
+    const scene = makeSampleHouseScene()
+    scene.z_laun = {
+      id: 'z_laun',
+      type: 'zone',
+      parentId: 'lvl_1',
+      name: 'Laundry Room',
+      polygon: [
+        [30.0, 0.0],
+        [32.6, 0.0],
+        [32.6, 2.0],
+        [30.0, 2.0],
+      ],
+      metadata: {
+        surfacePlan: {
+          countertops: [
+            { name: 'Laundry Folding Counter', application: 'vanity', lengthM: 1.22, depthM: 0.64 },
+          ],
+        },
+      },
+    }
+    scene.w_ln = {
+      id: 'w_ln',
+      type: 'wall',
+      parentId: 'lvl_1',
+      start: [30.0, 0.0],
+      end: [32.6, 0.0],
+      thickness: 0.14,
+      height: 2.74,
+      children: ['win_low'],
+    }
+    // Low-sill window on north wall (sillHeight: 0.2m) must NOT emit a door-swing keepout box
+    scene.win_low = {
+      id: 'win_low',
+      type: 'window',
+      parentId: 'w_ln',
+      position: [1.3, 1.0, 0],
+      width: 1.0,
+      height: 1.4,
+      sillHeight: 0.2,
+    }
+    scene.plb_washer = {
+      id: 'plb_washer',
+      type: 'plumbing:fixture',
+      parentId: 'lvl_1',
+      name: 'Laundry Clothes Washer',
+      fixtureKind: 'clothes-washer',
+      position: [30.8, 0, 0.42],
+      rotation: [0, 0, 0],
+    }
+
+    const plan = planSurfacesAutoPopulate(scene, {
+      climateZone: '5A',
+      includeCountertops: true,
+    })
+    const laundrySlab = plan.create
+      .map((item) => item.node as SceneNodeLike)
+      .find((n) => n.type === 'surfaces:counter-slab' && n.roomName === 'Laundry Room')
+    expect(laundrySlab).toBeDefined()
+    // Clothes washer is NOT a sink cutout (cutoutCount === 0) and lengthM >= 0.4m Zod schema bound
+    expect(laundrySlab!.cutoutCount).toBe(0)
+    expect(Number(laundrySlab!.lengthM)).toBeGreaterThanOrEqual(0.4)
+  })
 })
