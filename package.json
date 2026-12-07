@@ -1,6 +1,6 @@
 {
   "name": "@kruschdev/pascal-plugin-surfaces",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Architectural surfaces, finishes, automated contractor paint maps (5-gal pail / 1-gal can commercial pack optimization), IECC insulation, civil grading/earthwork/utility-cover, and declarative job-material recipe plugin for Pascal Editor covering all 15 domains: drywall (GA-214 L0-L5), paint & sheens, insulation & air sealing, sheathing & WRB, siding, stone veneer, granite/marble slabs, flooring, tiling, roofing, wall paneling, specialty plasters & microcement, architectural ceilings, exterior decking/soffit & fascia, and interior trim & molding.",
   "author": "kruschdev <kruschdev@users.noreply.github.com>",
   "license": "MIT",
