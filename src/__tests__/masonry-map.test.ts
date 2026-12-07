@@ -933,3 +933,55 @@ describe('Spatial Graph & OpenCypher Ontology Compiler (compileMasonrySpatialGra
     expect(cypher).not.toContain('\nWall')
   })
 })
+
+describe('Spatial Graph /audit-fix Regressions (SG-B1..SG-B3, SG-O1..SG-O2)', () => {
+  test('SG-B1 & SG-B2: OpenCypher MERGE keys only on {id}, label-scopes MATCH, and diffMasonrySpatialGraphs captures pack-quantity changes on surviving edges', async () => {
+    const {
+      compileMasonrySpatialGraph,
+      diffMasonrySpatialGraphs,
+      exportMasonryGraphCypher,
+    } = await import('../surfaces/masonry-map')
+
+    const baseZones: readonly MasonryZoneInput[] = [
+      { zoneId: 'fp', label: 'Fireplace', zoneRole: 'fireplace-surround', tag: 'MS-02', isExterior: false, wallIds: ['w1'], netAreaSqft: 40 },
+    ]
+    const largerZones: readonly MasonryZoneInput[] = [
+      { zoneId: 'fp', label: 'Fireplace', zoneRole: 'fireplace-surround', tag: 'MS-02', isExterior: false, wallIds: ['w1'], netAreaSqft: 120 },
+    ]
+    const g1 = compileMasonrySpatialGraph({}, { zones: baseZones })
+    const g2 = compileMasonrySpatialGraph({}, { zones: largerZones })
+    const diff = diffMasonrySpatialGraphs(g1, g2)
+    // Surviving mortar pack edge changed quantity -> must appear in both removedEdges and addedEdges
+    expect(diff.addedEdges.some((e) => e.id.includes('mortar80LbBags'))).toBe(true)
+    expect(diff.removedEdges.some((e) => e.id.includes('mortar80LbBags'))).toBe(true)
+
+    const cypher = exportMasonryGraphCypher(g1)
+    // MERGE keyed strictly on {id: '...'} without mutable label in match pattern
+    expect(cypher).toMatch(/MERGE \([a-zA-Z0-9_]+:MasonryZone \{id: 'masonry-zone:fp'\}\) SET /)
+    // MATCH is label-scoped on both endpoints
+    expect(cypher).toMatch(/MATCH \(src_\d+:MasonryZone \{id: 'masonry-zone:fp'\}\), \(dst_\d+:HostWall \{id: 'wall:w1'\}\)/)
+  })
+
+  test('SG-B3 & SG-O1: word-bounded regexes prevent "Purchased Fireplace" -> chimney misclassification and keep foundation-ledger zone-agnostic', async () => {
+    const { compileMasonrySpatialGraph } = await import('../surfaces/masonry-map')
+    const map = compileContractorMasonryMap({
+      fp1: { id: 'fp1', type: 'item', name: 'Purchased Fireplace' },
+      fp2: { id: 'fp2', type: 'item', name: 'Pierced Fireplace Screen' },
+      ps1: { id: 'ps1', type: 'item', name: 'Patio Stone Walk' },
+    })
+    expect(map.zones.find((z) => z.zoneId === 'mz-fp1')?.zoneRole).toBe('fireplace-surround')
+    expect(map.zones.find((z) => z.zoneId === 'mz-fp2')?.zoneRole).toBe('fireplace-surround')
+    expect(map.zones.find((z) => z.zoneId === 'mz-ps1')?.zoneRole).toBe('site-hardscape')
+
+    const g = compileMasonrySpatialGraph({}, {
+      zones: [
+        { zoneId: 'int-brick', label: 'Indoor Brick', zoneRole: 'accent-wall', tag: 'MS-04', isExterior: false, netAreaSqft: 30, hasStructuralLedger: true },
+        { zoneId: 'ext-brick', label: 'Ext Brick', zoneRole: 'foundation-skirt', tag: 'MS-04', isExterior: true, netAreaSqft: 80, hasStructuralLedger: true },
+      ],
+    })
+    const ledger = g.nodes.find((n) => n.id === 'structural:foundation-ledger')!
+    expect(ledger).toBeDefined()
+    expect(ledger.props.synthetic).toBe(true)
+    expect(ledger.props.isExterior).toBeUndefined()
+  })
+})

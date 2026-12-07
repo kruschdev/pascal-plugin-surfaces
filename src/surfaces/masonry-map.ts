@@ -996,10 +996,11 @@ function autoExtractZonesFromScene(
     }
 
     // 3. Generic fireplace / chimney / masonry pier / flagstone items in 3D scene
-    if (/\b(fireplace|chimney|masonry[-\s]*pier|mailbox[-\s]*pier|flagstone)\b/i.test(`${nodeType} ${nodeKind} ${nodeName}`)) {
-      const isChimney = /chimney|chase/i.test(`${nodeType} ${nodeKind} ${nodeName}`)
-      const isPier = /pier/i.test(`${nodeType} ${nodeKind} ${nodeName}`)
-      const isHardscape = /flagstone|patio[-\s]*stone/i.test(`${nodeType} ${nodeKind} ${nodeName}`)
+    const combinedText = `${nodeType} ${nodeKind} ${nodeName}`
+    if (/\b(fireplace|chimney|chase|masonry[-\s]*pier|mailbox[-\s]*pier|flagstone|patio[-\s]*stone)\b/i.test(combinedText)) {
+      const isChimney = /\b(chimney|chase)\b/i.test(combinedText)
+      const isPier = /\b(masonry[-\s]*pier|mailbox[-\s]*pier|pier)\b/i.test(combinedText)
+      const isHardscape = /\b(flagstone|patio[-\s]*stone)\b/i.test(combinedText)
       const role: MasonryZoneRole = isChimney
         ? 'fireplace-chimney-chase'
         : isPier
@@ -1867,12 +1868,19 @@ function formatCypherPropsMap(
   props: Readonly<Record<string, string | number | boolean | null>>,
 ): string {
   const entries: string[] = []
+  const usedKeys = new Set<string>(['id', 'label'])
   const keys = Object.keys(props).sort((a, b) => a.localeCompare(b))
   for (const k of keys) {
     if (isUnsafeObjectKey(k)) continue
     const val = props[k]
     if (val === undefined || val === null) continue
-    const propKey = sanitizeCypherIdentifier(k, 'p')
+    const baseKey = sanitizeCypherIdentifier(k, 'p')
+    let propKey = baseKey
+    let suffix = 1
+    while (usedKeys.has(propKey)) {
+      propKey = `${baseKey}_${suffix++}`
+    }
+    usedKeys.add(propKey)
     entries.push(`${propKey}: ${formatCypherPropValue(val)}`)
   }
   return entries.join(', ')
@@ -2179,8 +2187,7 @@ export function compileMasonrySpatialGraph(
           label: 'Structural Foundation Brick Ledge / Steel Shelf Angle',
           props: {
             wallId: 'foundation-ledger',
-            isExterior: zone.isExterior,
-            levelId: zone.levelId,
+            synthetic: true,
           },
         })
       }
@@ -2268,14 +2275,19 @@ export function diffMasonrySpatialGraphs(
     .map((n) => n.id)
     .sort((a, b) => a.localeCompare(b))
 
-  const beforeEdgeIds = new Set<string>(before.edges.map((e) => e.id))
-  const afterEdgeIds = new Set<string>(after.edges.map((e) => e.id))
+  const beforeEdgeById = new Map<string, MasonrySpatialEdge>(before.edges.map((e) => [e.id, e]))
+  const afterEdgeById = new Map<string, MasonrySpatialEdge>(after.edges.map((e) => [e.id, e]))
+  const edgeChanged = (a: MasonrySpatialEdge, b: MasonrySpatialEdge): boolean =>
+    a.kind !== b.kind ||
+    a.from !== b.from ||
+    a.to !== b.to ||
+    formatCypherPropsMap(a.props) !== formatCypherPropsMap(b.props)
 
   const addedEdges = after.edges
-    .filter((e) => !beforeEdgeIds.has(e.id))
+    .filter((e) => !beforeEdgeById.has(e.id) || edgeChanged(beforeEdgeById.get(e.id)!, e))
     .sort((a, b) => a.id.localeCompare(b.id))
   const removedEdges = before.edges
-    .filter((e) => !afterEdgeIds.has(e.id))
+    .filter((e) => !afterEdgeById.has(e.id) || edgeChanged(e, afterEdgeById.get(e.id)!))
     .sort((a, b) => a.id.localeCompare(b.id))
 
   return {
@@ -2298,17 +2310,20 @@ export function exportMasonryGraphCypher(graph: MasonrySpatialGraph): string {
     `// Nodes: ${graph.summary.nodeCount} | Edges: ${graph.summary.edgeCount} | Dead Load: ${graph.summary.totalDeadLoadLbs} lbs | Total: $${graph.summary.totalUsd}`,
   ]
 
+  const labelById = new Map<string, MasonrySpatialNodeKind>()
   const sortedNodes = [...graph.nodes].sort((a, b) => a.id.localeCompare(b.id))
   for (let i = 0; i < sortedNodes.length; i++) {
     const node = sortedNodes[i]!
     const label: MasonrySpatialNodeKind = VALID_CYPHER_NODE_KINDS.has(node.kind)
       ? node.kind
       : 'MasonryZone'
+    labelById.set(node.id, label)
     const alias = sanitizeCypherIdentifier(`n_${i}_${node.id}`, 'n')
-    const baseProps = `id: ${formatCypherPropValue(node.id)}, label: ${formatCypherPropValue(node.label)}`
     const extraProps = formatCypherPropsMap(node.props)
-    const setClause = extraProps ? ` SET ${alias} += {${extraProps}}` : ''
-    lines.push(`MERGE (${alias}:${label} {${baseProps}})${setClause};`)
+    const setProps = extraProps
+      ? `label: ${formatCypherPropValue(node.label)}, ${extraProps}`
+      : `label: ${formatCypherPropValue(node.label)}`
+    lines.push(`MERGE (${alias}:${label} {id: ${formatCypherPropValue(node.id)}}) SET ${alias} += {${setProps}};`)
   }
 
   const sortedEdges = [...graph.edges].sort((a, b) => a.id.localeCompare(b.id))
@@ -2317,13 +2332,17 @@ export function exportMasonryGraphCypher(graph: MasonrySpatialGraph): string {
     const relType: MasonrySpatialEdgeKind = VALID_CYPHER_EDGE_KINDS.has(edge.kind)
       ? edge.kind
       : 'HOSTED_ON'
+    const srcLabel = labelById.get(edge.from)
+    const dstLabel = labelById.get(edge.to)
+    const srcPattern = srcLabel ? `:${srcLabel}` : ''
+    const dstPattern = dstLabel ? `:${dstLabel}` : ''
     const srcAlias = sanitizeCypherIdentifier(`src_${i}`, 'src')
     const dstAlias = sanitizeCypherIdentifier(`dst_${i}`, 'dst')
     const relAlias = sanitizeCypherIdentifier(`rel_${i}`, 'rel')
     const extraProps = formatCypherPropsMap(edge.props)
     const setClause = extraProps ? ` SET ${relAlias} += {${extraProps}}` : ''
     lines.push(
-      `MATCH (${srcAlias} {id: ${formatCypherPropValue(edge.from)}}), (${dstAlias} {id: ${formatCypherPropValue(edge.to)}}) MERGE (${srcAlias})-[${relAlias}:${relType} {id: ${formatCypherPropValue(edge.id)}}]->(${dstAlias})${setClause};`,
+      `MATCH (${srcAlias}${srcPattern} {id: ${formatCypherPropValue(edge.from)}}), (${dstAlias}${dstPattern} {id: ${formatCypherPropValue(edge.to)}}) MERGE (${srcAlias})-[${relAlias}:${relType} {id: ${formatCypherPropValue(edge.id)}}]->(${dstAlias})${setClause};`,
     )
   }
 
