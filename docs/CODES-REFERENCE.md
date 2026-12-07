@@ -33,3 +33,9 @@
 | `SRF-IRC-R903-2-PIPE-BOOTS` | IRC R903.2 | Warning | Total roof pipe boot flashings must cover all `plumbing:pipe-run` vent stacks. |
 | `SRF-IRC-R401-3-NEGATIVE-DRAINAGE` / `SRF-IRC-R401-3-MIN-DRAINAGE-SLOPE` | IRC R401.3 | Error / Warning | Site grades must slope positively away from foundations (>= 5% unpaved soil, >= 2% impervious swale/driveway) unless routed to an approved swale. |
 | `SRF-IRC-R703-SLOPED-GRADE-CLEARANCE` | IRC R703.7.2.1 | Warning | Sloped exterior siding/veneer walls (`gradeProfile`) require >= 6" earth clearance (4" for stone veneer, brick veneer, or 3-coat stucco), exempting concrete retaining walls. |
+
+## Contractor Paint-Map Code & Substrate Defaults (`src/surfaces/paint-map.ts`)
+
+- **Wet-Area Moisture & Sheen Protection (`SSPC / IRC R702.3.7`)**: Bathrooms, kitchens, laundries, mudrooms, and utility rooms default to mildew-resistant satin acrylic (`PT-03`, `pt-interior-satin`) over stain-blocking acrylic primer (`pt-primer-stain`), preventing flat/matte paint violations in high-moisture zones.
+- **Vaulted & Critical-Light Gypsum Prep (`GA-214 Level 5`)**: Vaulted cathedral rooms (`vaultedRoomIds` or `defaultVaultCeilingMultiplier > 1`) upgrade ceiling/wall substrate prep to `GA-214 Level 5` skim coat to eliminate joint telegraphing under raking clerestory or gable light.
+- **Attached Garage Fire-Separation Isolation (`IRC R302.6`)**: Attached garage zones isolate `PT-07` (`GA-214 Level 2` / `5/8"` Type X gypsum utility matte) from habitable living-space eggshell (`PT-01`) buckets and keep exterior cladding faces (`PT-06` `100%` acrylic masonry/siding topcoat over `pt-primer-masonry`) strictly separated from interior drywall sundries.

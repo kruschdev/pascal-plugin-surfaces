@@ -4,14 +4,14 @@
 [![Pascal Plugin API v1](https://img.shields.io/badge/Pascal_Plugin_API-v1-38bdf8.svg)](https://github.com/pascalorg/editor)
 [![Kernel](https://img.shields.io/badge/Kernel-%40kruschdev%2Fpascal--mep--kernel-a78bfa.svg)](https://github.com/kruschdev/pascal-mep-kernel)
 [![3D CAD Models](https://img.shields.io/badge/MIT_3D_CAD_Models-60_.glb-10b981.svg)](./docs/CAD-CATALOG.md)
-[![Tests](https://img.shields.io/badge/Tests-117%2F117_Passing-22c55e.svg)](./src/__tests__)
+[![Tests](https://img.shields.io/badge/Tests-137%2F137_Passing-22c55e.svg)](./src/__tests__)
 
-An open-source, MIT-licensed **Architectural Surfaces, Finishes, IECC Insulation, Sloped Site Grading, and Declarative Job-Material Recipe** plugin for [Pascal Editor](https://github.com/pascalorg/editor).
+An open-source, MIT-licensed **Architectural Surfaces, Finishes, Automated Contractor Paint Maps, IECC Insulation, Sloped Site Grading, and Declarative Job-Material Recipe** plugin for [Pascal Editor](https://github.com/pascalorg/editor).
 
 I built `@kruschdev/pascal-plugin-surfaces` (`pluginId: 'krusch:surfaces'`) on top of [`@kruschdev/pascal-mep-kernel`](https://github.com/kruschdev/pascal-mep-kernel) by porting the deterministic estimating formulas, material catalogs, and building-code guardrails from Rough-In (`boardwise`, `brushwise`, `climacore`, `floorwise`, `frameup`, `ridgeline`, `stoneset`, `tileset`, and `roughin`). Every surface job automatically resolves exact material quantities, waste factors, fasteners, primers, sealers, flashing, labor hours, and IRC / GA-214 / IECC / TCNA / NWFA / NSI / SSPC / AWI / ASTM C635 code compliance directly from the live 3D scene with zero cloud dependencies and strict runtime boundary isolation across all 6 subpath exports.
 
 > [!NOTE]
-> **Verification Status (`v0.2.0`):** Verified with `117 / 117` deterministic tests (`21,175` assertions across `18` suites), `5 / 5` entry boundary purity gates, `60 / 60` procedural binary `.glb` CAD models + `7` stepped multi-layer cutaway assemblies with `0` NaN vertices (plus `28` parametric SolidCraft B-Rep `.glb` + `.step` relief swatches), `0` TypeScript errors, `0` hand-rolled boilerplate findings, live verification inside Pascal Editor on Aymeric House (`258` evaluated jobs, `0` errors) plus open-source Pascal Community Homes (`0` errors / `0` warnings), and a clean Round 9 Phase 4 re-audit.
+> **Verification Status (`v0.6.0`):** Verified with `137 / 137` deterministic tests (`21,412` assertions across `21` suites), `5 / 5` entry boundary purity gates, `60 / 60` procedural binary `.glb` CAD models + `7` stepped multi-layer cutaway assemblies with `0` NaN vertices (plus `28` parametric SolidCraft B-Rep `.glb` + `.step` relief swatches), `0` TypeScript errors, `0` hand-rolled boilerplate findings, live verification inside Pascal Editor on Aymeric House (`258` evaluated jobs, `0` errors) plus open-source Pascal Community Homes (`0` errors / `0` warnings), and clean adversarial convergence audits.
 
 ## Walkthrough Video & Visual Showcase (Recorded Live in Pascal Editor)
 
@@ -110,7 +110,7 @@ bun add @kruschdev/pascal-plugin-surfaces
 |---|---|---|
 | `@kruschdev/pascal-plugin-surfaces` | Full Pascal Editor plugin (6 `surfaces:*` node kinds), left-rail panel, 7-tab schedule/recipe/cutaway view, inspector card, chat cards | Browser + `@pascal-app/editor` |
 | `@kruschdev/pascal-plugin-surfaces/render` | Read-only 3D/2D node renderer manifest (`surfacesRenderPlugin`, 6 node kinds) | Zero `@pascal-app/editor` or `next` |
-| `@kruschdev/pascal-plugin-surfaces/surfaces` | Pure 15-domain recipe engine (45 recipes, 237 SKUs), Rough-In calculators, anatomy adapter, audit, schedule, and BOM + CSV | Zero React, Three.js, `@pascal-app/*`, or `node:*` |
+| `@kruschdev/pascal-plugin-surfaces/surfaces` | Pure 15-domain recipe engine (45 recipes, 237 SKUs), automated contractor paint maps (`compileContractorPaintMap`, `computePaintPackBreakdown`), Rough-In calculators, anatomy adapter, civil/site-grade earthwork, audit, schedule, and BOM + CSV | Zero React, Three.js, `@pascal-app/*`, or `node:*` |
 | `@kruschdev/pascal-plugin-surfaces/cad` | 60 procedural MIT Three.js CAD builders + 7 stepped cutaway models + fresh-per-build PBR pool | Zero React or `@pascal-app/*` |
 | `@kruschdev/pascal-plugin-surfaces/agent-tools` | 9 Zod tool declarations for Pascal AI Chat & MCP | Zero React, Three.js, `@pascal-app/editor`, or `node:*` |
 | `@kruschdev/pascal-plugin-surfaces/agent-operations` | Pure headless scene operations returning `{ result, changes }` | Zero React, Three.js, `@pascal-app/editor`, or `node:*` |
