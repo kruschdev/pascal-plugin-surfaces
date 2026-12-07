@@ -21,7 +21,11 @@ I built `@kruschdev/pascal-plugin-surfaces` (`pluginId: 'krusch:surfaces'`) on t
 
 **[Watch Full 720p HD Narrated X Launch Walkthrough (`v0.2.0` Release Asset, 1m 50s)](https://github.com/kruschdev/pascal-plugin-surfaces/releases/download/v0.2.0/pascal-surfaces-x-launch.mp4)**
 
-## What Is New in `v0.2.0`
+## What Is New in `v0.6.0`
+
+- **Automated Contractor Paint Maps & Commercial Pack Optimization (`./surfaces`):** Added pure framework-free `compileContractorPaintMap`, `computePaintPackBreakdown`, `normalizeHexColor`, `computeHexLrv`, and `DEFAULT_CONTRACTOR_PAINT_SWATCHES` (`PT-01..PT-07`). Automatically deducts door and window openings per wall face, isolates wet rooms (`PT-03` mildew-resistant satin + stain-blocking primer), upgrades vaulted ceilings (`GA-214 Level 5` skim + slope area multiplier + focal `PT-02` feature wall), disambiguates custom room `surfaces:wall-finish` hex overrides by sheen and wet/dry substrate, and rounds exact gallons into cost-optimal commercial `5-gal` pails and `1-gal` cans.
+
+## What Was Added in `v0.2.0` - `v0.5.0`
 
 - **Sloped Site Grading & Topcast Concrete Driveways (`surfaces:site-grade`):** Model contoured hillside parcels, `topcast-driveway` slabs (`$16/sqft` with procedural 6-ft saw-cut paving joints), `concrete-swale`, `turf-lawn`, `decomposed-granite`, and `flatPads` with automatic earthwork cut/fill `cu yd` volume, IRC R401.3 5% drainage audits, BOM rollup, and sloped exterior wall `gradeProfile` bottom-trimming via the 9th MCP tool (`surfaces_place_site_grade`).
 - **Architectural Poured Concrete & Procedural Formwork Textures:** Added `'architectural-concrete'` siding (`sd-arch-concrete` recipe) with 128x128 world-meter procedural formwork seam/tie-cone albedo + bump maps and concrete retaining-wall IRC cladding exemptions.
