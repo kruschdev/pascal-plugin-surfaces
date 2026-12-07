@@ -877,6 +877,285 @@ export function planSurfacesAutoPopulate(
       // Blueprint-driven Countertops, Waterfall Islands, Vanities & Fireplace Hearths
       if (includeCountertops && !roomPlan.skipCountertop) {
         const bpCounters: readonly BlueprintCounterSpec[] | undefined = roomPlan.countertops
+        // Shared mathematical solver: anchor counter/vanity slabs over placed lavatory / kitchen-sink / laundry fixtures
+        // and subtract all 1D keepout intervals (showers, tubs, toilets, and doorway swings) so the slab is strictly disjoint
+        // from every FRN-CLR-02 / FRN-CLR-06 clearance prism.
+        const solveClearCounterSlab = (
+          isKitchenLike: boolean,
+          appKind: string,
+          desiredLenM: number,
+          slabDepthM: number,
+          fallbackX: number,
+          fallbackZ: number,
+          fallbackRot = 0,
+        ): { x: number; z: number; rot: number; lenM: number; sinkCount: number } => {
+          if (appKind === 'island') {
+            return { x: fallbackX, z: fallbackZ, rot: fallbackRot, lenM: desiredLenM, sinkCount: 1 }
+          }
+          const pointInRoom = (px: number, pz: number): boolean => {
+            const poly = room.polygon
+            if (poly.length < 3) return false
+            let inside = false
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+              const xi = poly[i]![0]
+              const zi = poly[i]![1]
+              const xj = poly[j]![0]
+              const zj = poly[j]![1]
+              const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi || 1e-12) + xi
+              if (intersect) inside = !inside
+            }
+            return inside
+          }
+          const extractYaw = (rot: unknown): number => {
+            if (typeof rot === 'number' && Number.isFinite(rot)) return rot
+            if (Array.isArray(rot) && typeof rot[1] === 'number' && Number.isFinite(rot[1])) return rot[1]
+            return 0
+          }
+
+          const hostFixtureRe = isKitchenLike
+            ? /^kitchen-sink$/i
+            : room.roomKind === 'laundry'
+              ? /^(laundry-sink|clothes-washer)$/i
+              : /^lavatory$/i
+          const keepoutFixtureRe = /^(shower|bathtub|tub-shower-combo|water-closet|toilet|urinal|bidet)$/i
+          const hostSinks: Array<{ x: number; z: number; yaw: number }> = []
+          const plumbingKeepoutBoxes: Array<{ corners: Array<[number, number]> }> = []
+          const doorKeepoutBoxes: Array<{ corners: Array<[number, number]> }> = []
+
+          for (const fn of Object.values(nodes)) {
+            if (!fn || fn.visible === false || fn.type !== 'plumbing:fixture') continue
+            if (!belongsToLevel(nodes, fn, lvlId)) continue
+            const fp = Array.isArray(fn.position) ? fn.position : null
+            if (!fp || typeof fp[0] !== 'number' || typeof fp[2] !== 'number') continue
+            if (!Number.isFinite(fp[0]) || !Number.isFinite(fp[2])) continue
+            const fk = String((fn as Record<string, unknown>).fixtureKind ?? (fn as Record<string, unknown>).kind ?? '').toLowerCase()
+            const fYaw = extractYaw(fn.rotation)
+            const inThisRoom =
+              pointInRoom(fp[0], fp[2]) ||
+              String(fn.name ?? '')
+                .toLowerCase()
+                .startsWith(room.name.trim().toLowerCase())
+
+            if (inThisRoom && appKind !== 'hearth' && hostFixtureRe.test(fk)) {
+              hostSinks.push({ x: fp[0], z: fp[2], yaw: fYaw })
+            } else if (keepoutFixtureRe.test(fk)) {
+              const [fw, fd, accD]: [number, number, number] =
+                fk === 'bathtub' || fk === 'tub-shower-combo'
+                  ? [1.62, 0.78, 0.61]
+                  : fk === 'shower'
+                    ? [1.15, 0.92, 0.61]
+                    : [0.46, 0.72, 0.53]
+              const fux = Math.cos(fYaw)
+              const fuz = -Math.sin(fYaw)
+              const fvx = Math.sin(fYaw)
+              const fvz = Math.cos(fYaw)
+              const z0 = -fd / 2
+              const z1 = fd / 2 + accD
+              plumbingKeepoutBoxes.push({
+                corners: [
+                  [fp[0] - (fw / 2) * fux + z0 * fvx, fp[2] - (fw / 2) * fuz + z0 * fvz],
+                  [fp[0] + (fw / 2) * fux + z0 * fvx, fp[2] + (fw / 2) * fuz + z0 * fvz],
+                  [fp[0] + (fw / 2) * fux + z1 * fvx, fp[2] + (fw / 2) * fuz + z1 * fvz],
+                  [fp[0] - (fw / 2) * fux + z1 * fvx, fp[2] - (fw / 2) * fuz + z1 * fvz],
+                ],
+              })
+            }
+          }
+
+          for (const lw of levelWalls) {
+            const wx = lw.end[0] - lw.start[0]
+            const wz = lw.end[1] - lw.start[1]
+            const wLen = Math.hypot(wx, wz)
+            if (wLen < 1e-4) continue
+            const wtx = wx / wLen
+            const wtz = wz / wLen
+            const wnx = -wtz
+            const wnz = wtx
+            for (const op of lw.openings) {
+              if (op.kind !== 'door' && op.sillYM > 0.15) continue
+              const doorNode = nodes[op.id] as Record<string, unknown> | undefined
+              const openingWidth = Math.max(0.6, op.endU - op.startU)
+              const metaObj = (doorNode?.metadata as Record<string, unknown> | undefined) ?? undefined
+              const metaText = `${String(doorNode?.doorType ?? '')} ${String(metaObj?.doorType ?? '')} ${String(doorNode?.swingDirection ?? '')} ${String(doorNode?.name ?? '')}`
+              const isNonSwinging =
+                /(pocket|sliding|barn|bifold|bi-fold|overhead|o\.h\.d\.)/i.test(metaText) ||
+                openingWidth >= 2.2
+              const midU = (op.startU + op.endU) / 2
+              const halfW = (op.endU - op.startU) / 2 + 0.1
+              const swingD =
+                lw.thicknessM / 2 +
+                (isNonSwinging ? 0.65 : Math.max(0.76, Math.min(1.05, openingWidth * 0.9)))
+              const dcx = lw.start[0] + wtx * midU
+              const dcz = lw.start[1] + wtz * midU
+              doorKeepoutBoxes.push({
+                corners: [
+                  [dcx - wtx * halfW - wnx * swingD, dcz - wtz * halfW - wnz * swingD],
+                  [dcx + wtx * halfW - wnx * swingD, dcz + wtz * halfW - wnz * swingD],
+                  [dcx + wtx * halfW + wnx * swingD, dcz + wtz * halfW + wnz * swingD],
+                  [dcx - wtx * halfW + wnx * swingD, dcz - wtz * halfW + wnz * swingD],
+                ],
+              })
+            }
+          }
+
+          const allKeepoutBoxes = [...plumbingKeepoutBoxes, ...doorKeepoutBoxes]
+
+          // Build candidate anchor frames: placed sink(s) first (with micro depth-nudges to clear adjacent-room door prisms),
+          // then room-perimeter wall segments (inward-facing)
+          const anchors: Array<{ x: number; z: number; yaw: number; prefLo: number; prefHi: number; isSinkAnchor?: boolean }> = []
+          if (hostSinks.length > 0) {
+            const s0 = hostSinks[0]!
+            const ux0 = Math.cos(s0.yaw)
+            const uz0 = -Math.sin(s0.yaw)
+            const vx0 = Math.sin(s0.yaw)
+            const vz0 = Math.cos(s0.yaw)
+            let pLo = -desiredLenM / 2
+            let pHi = desiredLenM / 2
+            for (let si = 1; si < hostSinks.length; si++) {
+              const s2 = hostSinks[si]!
+              const du = (s2.x - s0.x) * ux0 + (s2.z - s0.z) * uz0
+              const dv = (s2.x - s0.x) * vx0 + (s2.z - s0.z) * vz0
+              if (Math.abs(dv) <= 0.25 && Math.cos(s0.yaw - s2.yaw) >= 0.85 && Math.abs(du) <= 2.2) {
+                pLo = Math.min(pLo, du - 0.43)
+                pHi = Math.max(pHi, du + 0.43)
+              }
+            }
+            for (const vShift of [0, 0.06, -0.06, 0.1, -0.1]) {
+              const ax = s0.x + vx0 * vShift
+              const az = s0.z + vz0 * vShift
+              if (vShift !== 0 && !pointInRoom(ax, az)) continue
+              anchors.push({ x: ax, z: az, yaw: s0.yaw, prefLo: pLo, prefHi: pHi, isSinkAnchor: true })
+            }
+          }
+          if (room.polygon.length >= 3 && (hostSinks.length === 0 || allKeepoutBoxes.length > 0)) {
+            const poly = room.polygon
+            const edges: Array<{ mx: number; mz: number; yaw: number; len: number }> = []
+            for (let ei = 0; ei < poly.length; ei++) {
+              const p1 = poly[ei]!
+              const p2 = poly[(ei + 1) % poly.length]!
+              const edx = p2[0] - p1[0]
+              const edz = p2[1] - p1[1]
+              const eLen = Math.hypot(edx, edz)
+              if (eLen < 0.7) continue
+              const etx = edx / eLen
+              const etz = edz / eLen
+              let inNx = -etz
+              let inNz = etx
+              const midX = (p1[0] + p2[0]) / 2
+              const midZ = (p1[1] + p2[1]) / 2
+              if ((fallbackX - midX) * inNx + (fallbackZ - midZ) * inNz < 0) {
+                inNx = -inNx
+                inNz = -inNz
+              }
+              const off = slabDepthM / 2 + 0.09
+              const ax = midX + inNx * off
+              const az = midZ + inNz * off
+              const yaw = Math.atan2(inNx, inNz)
+              edges.push({ mx: ax, mz: az, yaw, len: eLen })
+            }
+            edges.sort((a, b) => b.len - a.len)
+            for (const ed of edges) {
+              anchors.push({
+                x: ed.mx,
+                z: ed.mz,
+                yaw: ed.yaw,
+                prefLo: -desiredLenM / 2,
+                prefHi: desiredLenM / 2,
+              })
+            }
+          }
+
+          let bestChoice: { x: number; z: number; rot: number; lenM: number; score: number } | null = null
+          const keepoutPasses =
+            plumbingKeepoutBoxes.length > 0 && doorKeepoutBoxes.length > 0
+              ? [allKeepoutBoxes, plumbingKeepoutBoxes]
+              : [allKeepoutBoxes]
+          for (const activeKeepoutBoxes of keepoutPasses) {
+            if (bestChoice) break
+            for (let ai = 0; ai < anchors.length; ai++) {
+              const anc = anchors[ai]!
+              const ux = Math.cos(anc.yaw)
+              const uz = -Math.sin(anc.yaw)
+              const vx = Math.sin(anc.yaw)
+              const vz = Math.cos(anc.yaw)
+              const polyUs = room.polygon.map(([px, pz]) => (px - anc.x) * ux + (pz - anc.z) * uz)
+              const domLo = polyUs.length >= 3 ? Math.min(...polyUs) + 0.04 : anc.prefLo
+              const domHi = polyUs.length >= 3 ? Math.max(...polyUs) - 0.04 : anc.prefHi
+              if (domHi - domLo < 0.34) continue
+
+              // Subtract all overlapping keepout intervals `[oUMin - 0.05, oUMax + 0.05]` from `[domLo, domHi]`
+              let freeSpans: Array<[number, number]> = [[domLo, domHi]]
+              for (const kb of activeKeepoutBoxes) {
+                let oUMin = Number.POSITIVE_INFINITY
+                let oUMax = Number.NEGATIVE_INFINITY
+                let oVMin = Number.POSITIVE_INFINITY
+                let oVMax = Number.NEGATIVE_INFINITY
+                for (const [kx, kz] of kb.corners) {
+                  const ku = (kx - anc.x) * ux + (kz - anc.z) * uz
+                  const kv = (kx - anc.x) * vx + (kz - anc.z) * vz
+                  if (ku < oUMin) oUMin = ku
+                  if (ku > oUMax) oUMax = ku
+                  if (kv < oVMin) oVMin = kv
+                  if (kv > oVMax) oVMax = kv
+                }
+                if (oVMax < -slabDepthM / 2 - 0.04 || oVMin > slabDepthM / 2 + 0.04) continue
+                const bLo = oUMin - 0.05
+                const bHi = oUMax + 0.05
+                const nextSpans: Array<[number, number]> = []
+                for (const [fLo, fHi] of freeSpans) {
+                  if (bHi <= fLo || bLo >= fHi) {
+                    nextSpans.push([fLo, fHi])
+                  } else {
+                    if (bLo - fLo >= 0.34) nextSpans.push([fLo, bLo])
+                    if (fHi - bHi >= 0.34) nextSpans.push([bHi, fHi])
+                  }
+                }
+                freeSpans = nextSpans
+                if (freeSpans.length === 0) break
+              }
+
+              const prefCenter = (anc.prefLo + anc.prefHi) / 2
+              const prefSpan = Math.max(0.36, anc.prefHi - anc.prefLo)
+              for (const [fLo, fHi] of freeSpans) {
+                const avail = fHi - fLo
+                if (avail < 0.34) continue
+                const useLen = Math.min(prefSpan, avail)
+                const cLo = fLo + useLen / 2
+                const cHi = fHi - useLen / 2
+                const uMid = Math.max(cLo, Math.min(cHi, prefCenter))
+                const containsSink = Boolean(anc.isSinkAnchor) && hostSinks.length > 0 && fLo <= 0.15 && fHi >= -0.15
+                const score =
+                  (containsSink ? 100 : anc.isSinkAnchor && hostSinks.length > 0 ? 40 : 0) +
+                  Math.min(useLen, desiredLenM) * 10 -
+                  Math.abs(uMid - prefCenter) * 4 -
+                  ai * 0.5
+                if (!bestChoice || score > bestChoice.score) {
+                  bestChoice = {
+                    x: anc.x + ux * uMid,
+                    z: anc.z + uz * uMid,
+                    rot: anc.yaw,
+                    lenM: useLen,
+                    score,
+                  }
+                }
+                if (containsSink && useLen >= Math.min(0.65, desiredLenM)) break
+              }
+              if (bestChoice && anc.isSinkAnchor && hostSinks.length > 0 && bestChoice.score >= 100) break
+            }
+          }
+
+          if (bestChoice) {
+            return {
+              x: bestChoice.x,
+              z: bestChoice.z,
+              rot: bestChoice.rot,
+              lenM: Math.max(0.34, bestChoice.lenM),
+              sinkCount: Math.max(1, hostSinks.length),
+            }
+          }
+          return { x: fallbackX, z: fallbackZ, rot: fallbackRot, lenM: desiredLenM, sinkCount: Math.max(1, hostSinks.length) }
+        }
+
         if (bpCounters && bpCounters.length > 0) {
           const [cx, cz] = room.centroid
           bpCounters.forEach((spec, idx) => {
@@ -898,17 +1177,21 @@ export function planSurfacesAutoPopulate(
                       ? 1.83
                       : 0.92
             const defaultDepth = app === 'island' ? 1.12 : app === 'kitchen-counter' ? 0.65 : 0.56
-            const lenM = Math.max(0.4, Math.min(12, spec.lengthM ?? defaultLen))
+            const rawLenM = Math.max(0.4, Math.min(12, spec.lengthM ?? defaultLen))
             const depthM = Math.max(0.3, Math.min(3, spec.depthM ?? defaultDepth))
             const elevY = app === 'hearth' ? 0.12 : 0.914
-            const defaultPos: [number, number, number] = [
-              round2(cx),
-              elevY,
-              round2(cz + idx * 1.45),
-            ]
+            const solved = spec.position
+              ? {
+                  x: spec.position[0],
+                  z: spec.position[2],
+                  rot: spec.rotation ?? 0,
+                  lenM: rawLenM,
+                  sinkCount: 1,
+                }
+              : solveClearCounterSlab(isKitchen, app, rawLenM, depthM, cx, cz + idx * 1.45, spec.rotation ?? 0)
             const pos: [number, number, number] = spec.position
               ? [round2(spec.position[0]), round2(spec.position[1]), round2(spec.position[2])]
-              : defaultPos
+              : [round2(solved.x), elevY, round2(solved.z)]
             create.push({
               parentId: lvlId,
               node: {
@@ -928,12 +1211,12 @@ export function planSurfacesAutoPopulate(
                   ...(spec.colorHex ? { colorHex: spec.colorHex } : {}),
                 },
                 position: pos,
-                rotation: spec.rotation ?? 0,
+                rotation: round2(spec.position ? (spec.rotation ?? 0) : solved.rot),
                 roomName: room.name,
                 application: app,
                 slabKind,
                 thicknessCm: 3,
-                lengthM: round2(lenM),
+                lengthM: round2(solved.lenM),
                 depthM: round2(depthM),
                 edgeProfile: spec.edgeProfile ?? 'eased',
                 cutoutCount: spec.cutoutCount ?? (app === 'kitchen-counter' ? 1 : app === 'hearth' ? 0 : 1),
@@ -951,12 +1234,14 @@ export function planSurfacesAutoPopulate(
           if (clearExisting || !survivingCounterKeys.has(`${lvlId}::${room.name.trim().toLowerCase()}::${defaultApp}`)) {
             const [cx, cz] = room.centroid
             const slabKind: StoneSlabKind = isKitchen ? levelCounterMaterial : 'marble-carrara-polished'
-            const lenM = isKitchen
+            const baseLenM = isKitchen
               ? Math.min(3.6, Math.max(2.1, Math.sqrt(room.floorAreaSqft) * 0.28))
               : /master|primary/i.test(room.name)
                 ? 1.52
                 : 0.92
             const depthM = isKitchen ? 0.65 : 0.56
+            const solved = solveClearCounterSlab(isKitchen, defaultApp, baseLenM, depthM, cx, cz, 0)
+
             create.push({
               parentId: lvlId,
               node: {
@@ -970,16 +1255,16 @@ export function planSurfacesAutoPopulate(
                   ...(roomHasBp ? { blueprintReferenced: true } : {}),
                   ...(floorBpSource ? { blueprintSource: floorBpSource } : {}),
                 },
-                position: [round2(cx), 0.914, round2(cz)],
-                rotation: 0,
+                position: [round2(solved.x), 0.914, round2(solved.z)],
+                rotation: round2(solved.rot),
                 roomName: room.name,
                 application: defaultApp,
                 slabKind,
                 thicknessCm: 3,
-                lengthM: round2(lenM),
+                lengthM: round2(solved.lenM),
                 depthM: round2(depthM),
                 edgeProfile: 'eased',
-                cutoutCount: isKitchen ? 2 : 1,
+                cutoutCount: isKitchen ? 2 : Math.max(1, Math.min(2, solved.sinkCount)),
                 overhangIn: isKitchen ? 1.5 : 1.0,
                 hasSupportBrackets: true,
                 sealed: true,

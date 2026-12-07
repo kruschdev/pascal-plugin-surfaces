@@ -95,4 +95,66 @@ describe('Building Surface Anatomy & Auto-Populate Integration', () => {
     expect(bom.markupUsd).toBeGreaterThan(0)
     expect(bom.taxUsd).toBeGreaterThan(0)
   })
+
+  test('anchors bathroom vanity counter-slab over placed lavatory and subtracts tub/toilet/door keepouts instead of room centroid', () => {
+    const scene = makeSampleHouseScene()
+    // Compact 2.4m x 1.8m Hall Bath where room centroid [6.2, 0.9] overlaps a bathtub along the east wall
+    scene.z_bath = {
+      id: 'z_bath',
+      type: 'zone',
+      parentId: 'lvl_1',
+      name: 'Hall Bathroom',
+      polygon: [
+        [5.0, 0.0],
+        [7.4, 0.0],
+        [7.4, 1.8],
+        [5.0, 1.8],
+      ],
+    }
+    scene.plb_lav = {
+      id: 'plb_lav',
+      type: 'plumbing:fixture',
+      parentId: 'lvl_1',
+      name: 'Hall Bathroom Lavatory',
+      fixtureKind: 'lavatory',
+      position: [5.55, 0, 0.34],
+      rotation: [0, 0, 0],
+    }
+    scene.plb_wc = {
+      id: 'plb_wc',
+      type: 'plumbing:fixture',
+      parentId: 'lvl_1',
+      name: 'Hall Bathroom Water Closet',
+      fixtureKind: 'water-closet',
+      position: [6.35, 0, 0.36],
+      rotation: [0, 0, 0],
+    }
+    scene.plb_tub = {
+      id: 'plb_tub',
+      type: 'plumbing:fixture',
+      parentId: 'lvl_1',
+      name: 'Hall Bathroom Bathtub',
+      fixtureKind: 'bathtub',
+      position: [7.0, 0, 0.9],
+      rotation: [0, -Math.PI / 2, 0],
+    }
+
+    const plan = planSurfacesAutoPopulate(scene, {
+      climateZone: '5A',
+      includeCountertops: true,
+    })
+    const vanity = plan.create
+      .map((item) => item.node as SceneNodeLike)
+      .find((n) => n.type === 'surfaces:counter-slab' && String(n.name ?? '').includes('Hall Bathroom'))
+    expect(vanity).toBeDefined()
+    const pos = vanity!.position as [number, number, number]
+    const lenM = Number(vanity!.lengthM)
+    // Must stay anchored along the north wall over the lavatory (Z ~ 0.34), NOT dumped at centroid Z = 0.90 over the tub
+    expect(Math.abs(pos[2] - 0.34)).toBeLessThan(0.05)
+    // Right edge of vanity slab must clear the water-closet keepout prism (6.35 - 0.46/2 - 0.05 = 6.07)
+    expect(pos[0] + lenM / 2).toBeLessThanOrEqual(6.08)
+    // Left edge must cover the lavatory bowl center (5.55)
+    expect(pos[0] - lenM / 2).toBeLessThanOrEqual(5.55)
+    expect(pos[0] + lenM / 2).toBeGreaterThanOrEqual(5.55)
+  })
 })
