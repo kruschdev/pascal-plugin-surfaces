@@ -983,6 +983,7 @@ function autoExtractZonesFromScene(
         roomId: typeof rec.roomId === 'string' ? rec.roomId : null,
         roomName: typeof rec.roomName === 'string' ? rec.roomName : null,
         levelId: typeof rec.levelId === 'string' ? rec.levelId : null,
+        wallIds: typeof rec.wallId === 'string' && rec.wallId.trim() ? [rec.wallId.trim()] : undefined,
         netAreaSqft: areaSqft,
         outsideCornerLf: 0,
         hearthFrontExtensionIn: safePositiveOrNull(rec.hearthFrontExtensionIn) ?? 20,
@@ -1039,6 +1040,7 @@ function autoExtractZonesFromScene(
         roomId: typeof rec.roomId === 'string' ? rec.roomId : null,
         roomName: typeof rec.roomName === 'string' ? rec.roomName : null,
         levelId: typeof rec.levelId === 'string' ? rec.levelId : null,
+        wallIds: typeof rec.wallId === 'string' && rec.wallId.trim() ? [rec.wallId.trim()] : undefined,
         netAreaSqft: areaSqft,
         outsideCornerLf: role === 'site-hardscape' ? 0 : round2(hFt * 2),
         baseWeepLf: defaultIsExteriorForRole(role) || isChimney ? round2(wFt * 2) : 0,
@@ -1756,4 +1758,574 @@ export function compareMasonryZoneSwap(
     resolvedAdvisories,
     updatedMap,
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Spatial Graph & OpenCypher Ontology Compiler (HydraDB Ready)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type MasonrySpatialNodeKind =
+  | 'MasonryZone'
+  | 'MasonrySwatch'
+  | 'HostWall'
+  | 'Room'
+  | 'MasonryPackSku'
+  | 'IrcCodeRule'
+
+export type MasonrySpatialEdgeKind =
+  | 'HOSTED_ON'
+  | 'CLAD_WITH'
+  | 'REQUIRES_PACK'
+  | 'REQUIRES_STRUCTURAL_LEDGER'
+  | 'VIOLATES_CODE'
+
+export type MasonrySpatialNode = {
+  readonly id: string
+  readonly kind: MasonrySpatialNodeKind
+  readonly label: string
+  readonly props: Readonly<Record<string, string | number | boolean | null>>
+}
+
+export type MasonrySpatialEdge = {
+  readonly id: string
+  readonly kind: MasonrySpatialEdgeKind
+  readonly from: string
+  readonly to: string
+  readonly props: Readonly<Record<string, string | number | boolean | null>>
+}
+
+export type MasonrySpatialGraph = {
+  readonly map: ContractorMasonryMap
+  readonly nodes: readonly MasonrySpatialNode[]
+  readonly edges: readonly MasonrySpatialEdge[]
+  readonly summary: {
+    readonly nodeCount: number
+    readonly edgeCount: number
+    readonly structuralLedgerEdgeCount: number
+    readonly codeViolationEdgeCount: number
+    readonly totalDeadLoadLbs: number
+    readonly totalUsd: number
+  }
+}
+
+export type MasonrySpatialGraphDiff = {
+  readonly addedNodes: readonly string[]
+  readonly removedNodes: readonly string[]
+  readonly addedEdges: readonly MasonrySpatialEdge[]
+  readonly removedEdges: readonly MasonrySpatialEdge[]
+  readonly deltaTotalUsd: number
+  readonly deltaDeadLoadLbs: number
+  readonly deltaStructuralLedgerEdges: number
+  readonly deltaCodeViolationEdges: number
+}
+
+const VALID_CYPHER_NODE_KINDS: ReadonlySet<MasonrySpatialNodeKind> = new Set<MasonrySpatialNodeKind>([
+  'MasonryZone',
+  'MasonrySwatch',
+  'HostWall',
+  'Room',
+  'MasonryPackSku',
+  'IrcCodeRule',
+])
+
+const VALID_CYPHER_EDGE_KINDS: ReadonlySet<MasonrySpatialEdgeKind> = new Set<MasonrySpatialEdgeKind>([
+  'HOSTED_ON',
+  'CLAD_WITH',
+  'REQUIRES_PACK',
+  'REQUIRES_STRUCTURAL_LEDGER',
+  'VIOLATES_CODE',
+])
+
+function sanitizeCypherString(val: string): string {
+  return val
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+}
+
+function sanitizeCypherIdentifier(raw: string, fallbackPrefix = 'v'): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_]/g, '_')
+  if (!cleaned || /^[0-9]/.test(cleaned)) {
+    return `${fallbackPrefix}_${cleaned}`
+  }
+  return cleaned
+}
+
+function formatCypherPropValue(val: string | number | boolean | null): string {
+  if (val === null) return 'null'
+  if (typeof val === 'boolean') return val ? 'true' : 'false'
+  if (typeof val === 'number') return Number.isFinite(val) ? String(val) : '0'
+  return `'${sanitizeCypherString(val)}'`
+}
+
+function formatCypherPropsMap(
+  props: Readonly<Record<string, string | number | boolean | null>>,
+): string {
+  const entries: string[] = []
+  const keys = Object.keys(props).sort((a, b) => a.localeCompare(b))
+  for (const k of keys) {
+    if (isUnsafeObjectKey(k)) continue
+    const val = props[k]
+    if (val === undefined || val === null) continue
+    const propKey = sanitizeCypherIdentifier(k, 'p')
+    entries.push(`${propKey}: ${formatCypherPropValue(val)}`)
+  }
+  return entries.join(', ')
+}
+
+export function compileMasonrySpatialGraph(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  options?: CompileContractorMasonryMapOptions,
+): MasonrySpatialGraph {
+  const map = compileContractorMasonryMap(nodes, options)
+  const swatchByTag = new Map<string, MasonrySwatchSpec>()
+  for (const sw of map.swatches) {
+    swatchByTag.set(sw.tag, sw)
+  }
+  const advisoryById = new Map<string, MasonryCodeAdvisory>()
+  for (const adv of map.advisories) {
+    advisoryById.set(adv.id, adv)
+  }
+
+  const nodeById = new Map<string, MasonrySpatialNode>()
+  const edgeById = new Map<string, MasonrySpatialEdge>()
+
+  const upsertNode = (node: MasonrySpatialNode): void => {
+    if (!node.id || isUnsafeObjectKey(node.id)) return
+    if (!nodeById.has(node.id)) {
+      nodeById.set(node.id, node)
+    }
+  }
+
+  const upsertEdge = (edge: MasonrySpatialEdge): void => {
+    if (!edge.id || isUnsafeObjectKey(edge.id)) return
+    if (!edgeById.has(edge.id)) {
+      edgeById.set(edge.id, edge)
+    }
+  }
+
+  const upsertPackSkuNode = (
+    skuId: string,
+    fallbackLabel: string,
+    defaultUnit: string,
+  ): string => {
+    const nodeId = `sku:${skuId}`
+    if (!nodeById.has(nodeId)) {
+      const sku = resolveSku(skuId, options?.customSkus)
+      upsertNode({
+        id: nodeId,
+        kind: 'MasonryPackSku',
+        label: sku?.label ?? fallbackLabel,
+        props: {
+          skuId,
+          unit: sku?.unit ?? defaultUnit,
+          unitMaterialUsd: sku?.unitMaterialUsd ?? null,
+        },
+      })
+    }
+    return nodeId
+  }
+
+  for (const zone of map.zones) {
+    const zoneNodeId = `masonry-zone:${zone.zoneId}`
+    const swatch = swatchByTag.get(zone.tag)
+
+    upsertNode({
+      id: zoneNodeId,
+      kind: 'MasonryZone',
+      label: zone.label,
+      props: {
+        zoneId: zone.zoneId,
+        zoneRole: zone.zoneRole,
+        tag: zone.tag,
+        installationClass: zone.installationClass,
+        isExterior: zone.isExterior,
+        levelId: zone.levelId,
+        netAreaSqft: zone.netAreaSqft,
+        outsideCornerLf: zone.outsideCornerLf,
+        baseWeepLf: zone.baseWeepLf,
+        deadLoadPsf: zone.deadLoadPsf,
+        totalDeadLoadLbs: zone.totalDeadLoadLbs,
+        hasStructuralLedger: zone.hasStructuralLedger,
+        hasWeepScreed: zone.hasWeepScreed,
+        hasWeepVents: zone.hasWeepVents,
+        materialUsd: zone.materialUsd,
+        laborHours: zone.laborHours,
+        laborUsd: zone.laborUsd,
+        totalUsd: zone.totalUsd,
+      },
+    })
+
+    // 1. CLAD_WITH -> MasonrySwatch
+    const swatchNodeId = `swatch:${zone.tag}`
+    upsertNode({
+      id: swatchNodeId,
+      kind: 'MasonrySwatch',
+      label: swatch ? `${swatch.tag} ${swatch.productName}` : `${zone.tag} ${zone.productName}`,
+      props: {
+        tag: zone.tag,
+        manufacturer: swatch?.manufacturer ?? null,
+        productName: swatch?.productName ?? zone.productName,
+        hex: zone.hex,
+        mortarHex: zone.mortarHex,
+        veneerKind: swatch?.veneerKind ?? null,
+        pattern: zone.pattern,
+        mortarJoint: zone.mortarJoint,
+        installationClass: zone.installationClass,
+        depthMm: zone.depthMm,
+        deadLoadPsf: zone.deadLoadPsf,
+        requiresLath: swatch?.requiresLath ?? false,
+        requiresStructuralLedger: swatch?.requiresStructuralLedger ?? false,
+      },
+    })
+
+    upsertEdge({
+      id: `edge:CLAD_WITH:${zoneNodeId}->${swatchNodeId}`,
+      kind: 'CLAD_WITH',
+      from: zoneNodeId,
+      to: swatchNodeId,
+      props: {
+        tag: zone.tag,
+        netAreaSqft: zone.netAreaSqft,
+        deadLoadPsf: zone.deadLoadPsf,
+      },
+    })
+
+    // 2. HOSTED_ON -> HostWall(s) and Room
+    for (const rawWallId of zone.wallIds) {
+      const cleanWallId = rawWallId.trim()
+      if (!cleanWallId || isUnsafeObjectKey(cleanWallId)) continue
+      const wallNodeId = `wall:${cleanWallId}`
+      upsertNode({
+        id: wallNodeId,
+        kind: 'HostWall',
+        label: `Host Wall (${cleanWallId})`,
+        props: {
+          wallId: cleanWallId,
+          isExterior: zone.isExterior,
+          levelId: zone.levelId,
+        },
+      })
+      upsertEdge({
+        id: `edge:HOSTED_ON:${zoneNodeId}->${wallNodeId}`,
+        kind: 'HOSTED_ON',
+        from: zoneNodeId,
+        to: wallNodeId,
+        props: {
+          hostKind: 'wall',
+          isExterior: zone.isExterior,
+        },
+      })
+    }
+
+    if (zone.roomId && zone.roomId.trim() && !isUnsafeObjectKey(zone.roomId.trim())) {
+      const cleanRoomId = zone.roomId.trim()
+      const roomNodeId = `room:${cleanRoomId}`
+      upsertNode({
+        id: roomNodeId,
+        kind: 'Room',
+        label: zone.roomName?.trim() || `Room (${cleanRoomId})`,
+        props: {
+          roomId: cleanRoomId,
+          roomName: zone.roomName ?? null,
+          levelId: zone.levelId,
+        },
+      })
+      upsertEdge({
+        id: `edge:HOSTED_ON:${zoneNodeId}->${roomNodeId}`,
+        kind: 'HOSTED_ON',
+        from: zoneNodeId,
+        to: roomNodeId,
+        props: {
+          hostKind: 'room',
+          isExterior: zone.isExterior,
+        },
+      })
+    }
+
+    // 3. REQUIRES_PACK -> MasonryPackSku (for all non-zero pack quantities)
+    const p = zone.packs
+    const flatSkuId = swatch?.catalogFlatSkuId ?? 'sv-msv-flats'
+    const cornerSkuId = swatch?.catalogCornerSkuId ?? 'sv-corner-lf'
+
+    const packSpecs: readonly {
+      readonly packField: string
+      readonly skuId: string
+      readonly fallbackLabel: string
+      readonly unit: string
+      readonly qty: number
+      readonly purchasedQty: number
+    }[] = [
+      {
+        packField: 'flatBoxes',
+        skuId: flatSkuId,
+        fallbackLabel: `${zone.productName} (Flats)`,
+        unit: 'box',
+        qty: p.flatBoxes,
+        purchasedQty: p.flatPurchasedSqft,
+      },
+      {
+        packField: 'cornerBoxes',
+        skuId: cornerSkuId,
+        fallbackLabel: 'Masonry Outside Corner Veneer',
+        unit: 'box',
+        qty: p.cornerBoxes,
+        purchasedQty: p.cornerPurchasedLf,
+      },
+      {
+        packField: 'mortar80LbBags',
+        skuId: 'sv-mortar-80lb',
+        fallbackLabel: '80 lb Polymer-Modified / Type S Veneer Mortar',
+        unit: 'bag',
+        qty: p.mortar80LbBags,
+        purchasedQty: p.mortar80LbBags,
+      },
+      {
+        packField: 'metalLathSheets',
+        skuId: 'sv-metal-lath',
+        fallbackLabel: '2.5 lb Galvanized Diamond Metal Lath Sheet (27"x96")',
+        unit: 'sheet',
+        qty: p.metalLathSheets,
+        purchasedQty: p.metalLathSheets,
+      },
+      {
+        packField: 'wrbGradeDRolls',
+        skuId: 'sv-grade-d-paper',
+        fallbackLabel: '2-Layer Grade-D Asphalt WRB Building Paper Roll',
+        unit: 'roll',
+        qty: p.wrbGradeDRolls,
+        purchasedQty: p.wrbGradeDRolls,
+      },
+      {
+        packField: 'weepScreed10FtLengths',
+        skuId: 'sv-weep-screed',
+        fallbackLabel: 'Corrosion-Resistant J-Weep Screed (10 ft)',
+        unit: 'length',
+        qty: p.weepScreed10FtLengths,
+        purchasedQty: p.weepScreed10FtLengths * 10,
+      },
+      {
+        packField: 'weepVentsEach',
+        skuId: 'sv-weep-vent',
+        fallbackLabel: 'Exterior Masonry Cavity Weep Vent',
+        unit: 'each',
+        qty: p.weepVentsEach,
+        purchasedQty: p.weepVentsEach,
+      },
+      {
+        packField: 'sealerGallons',
+        skuId: 'sv-stone-sealer',
+        fallbackLabel: 'Breathable Siloxane Masonry Sealer',
+        unit: 'gallon',
+        qty: p.sealerGallons,
+        purchasedQty: p.sealerGallons,
+      },
+      {
+        packField: 'slabCapSqft',
+        skuId: `${flatSkuId}:slab-cap`,
+        fallbackLabel: `${zone.productName} (Hearth / Slab Cap SF)`,
+        unit: 'sqft',
+        qty: p.slabCapSqft,
+        purchasedQty: p.slabCapSqft,
+      },
+    ]
+
+    for (const item of packSpecs) {
+      if (item.qty <= 0) continue
+      const skuNodeId = upsertPackSkuNode(item.skuId, item.fallbackLabel, item.unit)
+      upsertEdge({
+        id: `edge:REQUIRES_PACK:${zoneNodeId}->${skuNodeId}:${item.packField}`,
+        kind: 'REQUIRES_PACK',
+        from: zoneNodeId,
+        to: skuNodeId,
+        props: {
+          packField: item.packField,
+          quantity: item.qty,
+          purchasedQuantity: item.purchasedQty,
+          unit: item.unit,
+        },
+      })
+    }
+
+    // 4. REQUIRES_STRUCTURAL_LEDGER -> primary HostWall or 'structural:foundation-ledger'
+    const needsStructuralLedger =
+      Boolean(swatch?.requiresStructuralLedger) || (swatch?.deadLoadPsf ?? zone.deadLoadPsf) > 15
+    if (needsStructuralLedger) {
+      const primaryWallId = zone.wallIds.find((w) => w.trim().length > 0 && !isUnsafeObjectKey(w.trim()))
+      let ledgerTargetId: string
+      if (primaryWallId) {
+        const cleanWallId = primaryWallId.trim()
+        ledgerTargetId = `wall:${cleanWallId}`
+        upsertNode({
+          id: ledgerTargetId,
+          kind: 'HostWall',
+          label: `Host Wall (${cleanWallId})`,
+          props: {
+            wallId: cleanWallId,
+            isExterior: zone.isExterior,
+            levelId: zone.levelId,
+          },
+        })
+      } else {
+        ledgerTargetId = 'structural:foundation-ledger'
+        upsertNode({
+          id: ledgerTargetId,
+          kind: 'HostWall',
+          label: 'Structural Foundation Brick Ledge / Steel Shelf Angle',
+          props: {
+            wallId: 'foundation-ledger',
+            isExterior: zone.isExterior,
+            levelId: zone.levelId,
+          },
+        })
+      }
+
+      upsertEdge({
+        id: `edge:REQUIRES_STRUCTURAL_LEDGER:${zoneNodeId}->${ledgerTargetId}`,
+        kind: 'REQUIRES_STRUCTURAL_LEDGER',
+        from: zoneNodeId,
+        to: ledgerTargetId,
+        props: {
+          deadLoadPsf: zone.deadLoadPsf,
+          totalDeadLoadLbs: zone.totalDeadLoadLbs,
+          hasStructuralLedger: zone.hasStructuralLedger,
+          installationClass: zone.installationClass,
+        },
+      })
+    }
+
+    // 5. VIOLATES_CODE -> IrcCodeRule for each advisory attached to the zone
+    for (const advId of zone.advisoryIds) {
+      const adv = advisoryById.get(advId)
+      if (!adv) continue
+      const ruleKey = adv.codeSection.replace(/\s+/g, '-')
+      const ruleNodeId = `irc-rule:${ruleKey}`
+      upsertNode({
+        id: ruleNodeId,
+        kind: 'IrcCodeRule',
+        label: adv.codeSection,
+        props: {
+          codeSection: adv.codeSection,
+        },
+      })
+      upsertEdge({
+        id: `edge:VIOLATES_CODE:${zoneNodeId}->${ruleNodeId}:${adv.id}`,
+        kind: 'VIOLATES_CODE',
+        from: zoneNodeId,
+        to: ruleNodeId,
+        props: {
+          advisoryId: adv.id,
+          codeSection: adv.codeSection,
+          severity: adv.severity,
+          title: adv.title,
+          message: adv.message,
+        },
+      })
+    }
+  }
+
+  const sortedNodes = [...nodeById.values()].sort((a, b) => a.id.localeCompare(b.id))
+  const sortedEdges = [...edgeById.values()].sort((a, b) => a.id.localeCompare(b.id))
+
+  const structuralLedgerEdgeCount = sortedEdges.filter(
+    (e) => e.kind === 'REQUIRES_STRUCTURAL_LEDGER',
+  ).length
+  const codeViolationEdgeCount = sortedEdges.filter((e) => e.kind === 'VIOLATES_CODE').length
+
+  return {
+    map,
+    nodes: sortedNodes,
+    edges: sortedEdges,
+    summary: {
+      nodeCount: sortedNodes.length,
+      edgeCount: sortedEdges.length,
+      structuralLedgerEdgeCount,
+      codeViolationEdgeCount,
+      totalDeadLoadLbs: map.totals.totalDeadLoadLbs,
+      totalUsd: map.totals.totalUsd,
+    },
+  }
+}
+
+export function diffMasonrySpatialGraphs(
+  before: MasonrySpatialGraph,
+  after: MasonrySpatialGraph,
+): MasonrySpatialGraphDiff {
+  const beforeNodeIds = new Set<string>(before.nodes.map((n) => n.id))
+  const afterNodeIds = new Set<string>(after.nodes.map((n) => n.id))
+
+  const addedNodes = after.nodes
+    .filter((n) => !beforeNodeIds.has(n.id))
+    .map((n) => n.id)
+    .sort((a, b) => a.localeCompare(b))
+  const removedNodes = before.nodes
+    .filter((n) => !afterNodeIds.has(n.id))
+    .map((n) => n.id)
+    .sort((a, b) => a.localeCompare(b))
+
+  const beforeEdgeIds = new Set<string>(before.edges.map((e) => e.id))
+  const afterEdgeIds = new Set<string>(after.edges.map((e) => e.id))
+
+  const addedEdges = after.edges
+    .filter((e) => !beforeEdgeIds.has(e.id))
+    .sort((a, b) => a.id.localeCompare(b.id))
+  const removedEdges = before.edges
+    .filter((e) => !afterEdgeIds.has(e.id))
+    .sort((a, b) => a.id.localeCompare(b.id))
+
+  return {
+    addedNodes,
+    removedNodes,
+    addedEdges,
+    removedEdges,
+    deltaTotalUsd: round2(after.summary.totalUsd - before.summary.totalUsd),
+    deltaDeadLoadLbs: round2(after.summary.totalDeadLoadLbs - before.summary.totalDeadLoadLbs),
+    deltaStructuralLedgerEdges:
+      after.summary.structuralLedgerEdgeCount - before.summary.structuralLedgerEdgeCount,
+    deltaCodeViolationEdges:
+      after.summary.codeViolationEdgeCount - before.summary.codeViolationEdgeCount,
+  }
+}
+
+export function exportMasonryGraphCypher(graph: MasonrySpatialGraph): string {
+  const lines: string[] = [
+    '// Pascal Masonry & Veneer Spatial Graph — OpenCypher Export (HydraDB)',
+    `// Nodes: ${graph.summary.nodeCount} | Edges: ${graph.summary.edgeCount} | Dead Load: ${graph.summary.totalDeadLoadLbs} lbs | Total: $${graph.summary.totalUsd}`,
+  ]
+
+  const sortedNodes = [...graph.nodes].sort((a, b) => a.id.localeCompare(b.id))
+  for (let i = 0; i < sortedNodes.length; i++) {
+    const node = sortedNodes[i]!
+    const label: MasonrySpatialNodeKind = VALID_CYPHER_NODE_KINDS.has(node.kind)
+      ? node.kind
+      : 'MasonryZone'
+    const alias = sanitizeCypherIdentifier(`n_${i}_${node.id}`, 'n')
+    const baseProps = `id: ${formatCypherPropValue(node.id)}, label: ${formatCypherPropValue(node.label)}`
+    const extraProps = formatCypherPropsMap(node.props)
+    const setClause = extraProps ? ` SET ${alias} += {${extraProps}}` : ''
+    lines.push(`MERGE (${alias}:${label} {${baseProps}})${setClause};`)
+  }
+
+  const sortedEdges = [...graph.edges].sort((a, b) => a.id.localeCompare(b.id))
+  for (let i = 0; i < sortedEdges.length; i++) {
+    const edge = sortedEdges[i]!
+    const relType: MasonrySpatialEdgeKind = VALID_CYPHER_EDGE_KINDS.has(edge.kind)
+      ? edge.kind
+      : 'HOSTED_ON'
+    const srcAlias = sanitizeCypherIdentifier(`src_${i}`, 'src')
+    const dstAlias = sanitizeCypherIdentifier(`dst_${i}`, 'dst')
+    const relAlias = sanitizeCypherIdentifier(`rel_${i}`, 'rel')
+    const extraProps = formatCypherPropsMap(edge.props)
+    const setClause = extraProps ? ` SET ${relAlias} += {${extraProps}}` : ''
+    lines.push(
+      `MATCH (${srcAlias} {id: ${formatCypherPropValue(edge.from)}}), (${dstAlias} {id: ${formatCypherPropValue(edge.to)}}) MERGE (${srcAlias})-[${relAlias}:${relType} {id: ${formatCypherPropValue(edge.id)}}]->(${dstAlias})${setClause};`,
+    )
+  }
+
+  return lines.join('\n')
 }

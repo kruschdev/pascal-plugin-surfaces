@@ -871,3 +871,65 @@ describe('Phase 4 Delta Convergence Regressions (D4-B1, D4-O1, D4-C1)', () => {
     expect(ms01.packs.weepScreed10FtLengths).toBeGreaterThanOrEqual(4)
   })
 })
+
+describe('Spatial Graph & OpenCypher Ontology Compiler (compileMasonrySpatialGraph / diff / Cypher)', () => {
+  test('compiles typed spatial graph nodes/edges, emits cross-trade REQUIRES_STRUCTURAL_LEDGER on full-bed swap, and exports injection-safe OpenCypher', async () => {
+    const {
+      compileMasonrySpatialGraph,
+      diffMasonrySpatialGraphs,
+      exportMasonryGraphCypher,
+    } = await import('../surfaces/masonry-map')
+
+    const zones: readonly MasonryZoneInput[] = [
+      {
+        zoneId: 'fp-surround',
+        label: "Family Room Fireplace 'East'\nWall",
+        zoneRole: 'fireplace-surround',
+        tag: 'MS-02',
+        isExterior: false,
+        roomId: 'rm_family',
+        roomName: 'Family Room',
+        wallIds: ['wall_east_fp'],
+        netAreaSqft: 44,
+        outsideCornerLf: 15.2,
+      },
+      {
+        zoneId: 'fp-hearth-cap',
+        label: 'Honed Hearth Cap',
+        zoneRole: 'fireplace-hearth',
+        tag: 'MS-03',
+        isExterior: false,
+        roomId: 'rm_family',
+        roomName: 'Family Room',
+        wallIds: ['wall_east_fp'],
+        netAreaSqft: 13.5,
+      },
+    ]
+
+    const gAdhered = compileMasonrySpatialGraph({}, { zones })
+    expect(gAdhered.summary.nodeCount).toBeGreaterThanOrEqual(6)
+    expect(gAdhered.summary.edgeCount).toBeGreaterThanOrEqual(6)
+    expect(gAdhered.edges.some((e) => e.kind === 'HOSTED_ON' && e.to === 'wall:wall_east_fp')).toBe(true)
+    expect(gAdhered.edges.some((e) => e.kind === 'CLAD_WITH' && e.to === 'swatch:MS-02')).toBe(true)
+    expect(gAdhered.edges.some((e) => e.kind === 'REQUIRES_PACK')).toBe(true)
+
+    const gFullBed = compileMasonrySpatialGraph({}, {
+      zones,
+      zoneOverrides: { 'fp-surround': { tag: 'MS-04' } },
+    })
+    const diff = diffMasonrySpatialGraphs(gAdhered, gFullBed)
+    expect(diff.deltaDeadLoadLbs).toBeGreaterThan(0)
+    expect(diff.deltaStructuralLedgerEdges).toBe(1)
+    expect(diff.addedEdges.some((e) => e.kind === 'REQUIRES_STRUCTURAL_LEDGER' && e.to === 'wall:wall_east_fp')).toBe(true)
+    expect(diff.addedEdges.some((e) => e.kind === 'VIOLATES_CODE')).toBe(true)
+
+    const cypher = exportMasonryGraphCypher(gFullBed)
+    expect(cypher).toContain('MERGE (')
+    expect(cypher).toContain(':MasonryZone')
+    expect(cypher).toContain(':MasonrySwatch')
+    expect(cypher).toContain(':HostWall')
+    expect(cypher).toContain(':REQUIRES_STRUCTURAL_LEDGER')
+    expect(cypher).toContain("\\'East\\'\\nWall")
+    expect(cypher).not.toContain('\nWall')
+  })
+})
