@@ -151,20 +151,25 @@ function round6(v: number): number {
 function isValidDtmGrid(grid: SiteGradeDtmGrid | null | undefined): grid is SiteGradeDtmGrid {
   if (!grid || typeof grid !== 'object') return false
   if (!Number.isFinite(grid.minX) || !Number.isFinite(grid.minZ)) return false
-  if (!Number.isInteger(grid.nx) || !Number.isInteger(grid.nz) || grid.nx < 2 || grid.nz < 2) return false
-  const stepXM =
-    typeof grid.stepXM === 'number' && Number.isFinite(grid.stepXM) && grid.stepXM > 1e-6
-      ? grid.stepXM
-      : typeof grid.stepM === 'number' && Number.isFinite(grid.stepM) && grid.stepM > 1e-6
-        ? grid.stepM
-        : NaN
-  const stepZM =
-    typeof grid.stepZM === 'number' && Number.isFinite(grid.stepZM) && grid.stepZM > 1e-6
-      ? grid.stepZM
-      : typeof grid.stepM === 'number' && Number.isFinite(grid.stepM) && grid.stepM > 1e-6
-        ? grid.stepM
-        : NaN
-  if (!Number.isFinite(stepXM) || !Number.isFinite(stepZM)) return false
+  if (
+    !Number.isInteger(grid.nx) ||
+    !Number.isInteger(grid.nz) ||
+    grid.nx < 2 ||
+    grid.nz < 2 ||
+    grid.nx > 256 ||
+    grid.nz > 256
+  ) {
+    return false
+  }
+  if (typeof grid.stepM !== 'number' || !Number.isFinite(grid.stepM) || grid.stepM <= 1e-6) {
+    return false
+  }
+  if (grid.stepXM !== undefined && (typeof grid.stepXM !== 'number' || !Number.isFinite(grid.stepXM) || grid.stepXM <= 1e-6)) {
+    return false
+  }
+  if (grid.stepZM !== undefined && (typeof grid.stepZM !== 'number' || !Number.isFinite(grid.stepZM) || grid.stepZM <= 1e-6)) {
+    return false
+  }
   const expectedCount = grid.nx * grid.nz
   if (!Array.isArray(grid.elevationsRelM) || grid.elevationsRelM.length < expectedCount) return false
   // Require at least one valid 2x2 bilinear cell so sampleDtmGridElevation can actually evaluate terrain
@@ -189,6 +194,65 @@ function isValidDtmGrid(grid: SiteGradeDtmGrid | null | undefined): grid is Site
     }
   }
   return false
+}
+
+/**
+ * Slices `elevationsRelM` to exact `nx * nz` and infills any sparse non-finite NoData collar cells
+ * from nearest finite neighbors (multi-source BFS) so hydrated `SiteGradeDtmGrid` objects always
+ * satisfy `SiteGradeDtmGridSchema` without abrupt 0m cliffs on rotated LiDAR swath edges.
+ */
+function sanitizeDtmGridForSpec(grid: SiteGradeDtmGrid): SiteGradeDtmGrid {
+  const { nx, nz } = grid
+  const count = nx * nz
+  const vals = new Array<number>(count)
+  let hasNonFinite = false
+  for (let i = 0; i < count; i += 1) {
+    const v = grid.elevationsRelM[i]
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      vals[i] = v
+    } else {
+      vals[i] = Number.NaN
+      hasNonFinite = true
+    }
+  }
+  if (!hasNonFinite && grid.elevationsRelM.length === count) {
+    return grid
+  }
+  if (hasNonFinite) {
+    const filled = vals.slice()
+    const visited = new Uint8Array(count)
+    const queue: number[] = []
+    for (let i = 0; i < count; i += 1) {
+      if (Number.isFinite(filled[i])) {
+        visited[i] = 1
+        queue.push(i)
+      }
+    }
+    let head = 0
+    while (head < queue.length) {
+      const idx = queue[head++]!
+      const ix = idx % nx
+      const iz = (idx - ix) / nx
+      const v = filled[idx]!
+      const neighbors = [
+        ix > 0 ? idx - 1 : -1,
+        ix + 1 < nx ? idx + 1 : -1,
+        iz > 0 ? idx - nx : -1,
+        iz + 1 < nz ? idx + nx : -1,
+      ]
+      for (const ni of neighbors) {
+        if (ni >= 0 && !visited[ni]) {
+          visited[ni] = 1
+          filled[ni] = v
+          queue.push(ni)
+        }
+      }
+    }
+    for (let i = 0; i < count; i += 1) {
+      vals[i] = Number.isFinite(filled[i]) ? filled[i]! : 0
+    }
+  }
+  return { ...grid, elevationsRelM: vals }
 }
 
 /**
@@ -359,7 +423,7 @@ export function buildSiteGradeFromUsgsDtm(input: UsgsDtmSiteGradeInput): SiteGra
     : []
 
   let resolvedGrid: SiteGradeDtmGrid | undefined = isValidDtmGrid(input.dtmGrid)
-    ? input.dtmGrid
+    ? sanitizeDtmGridForSpec(input.dtmGrid)
     : undefined
 
   if (!resolvedGrid && Array.isArray(input.groundPoints) && input.groundPoints.length > 0 && poly.length >= 3) {

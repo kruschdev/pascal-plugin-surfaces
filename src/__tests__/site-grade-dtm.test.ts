@@ -342,5 +342,25 @@ describe('USGS 3DEP Bare-Earth DTM Grid Support', () => {
     }
     const negSpec = buildSiteGradeFromUsgsDtm({ polygon: quadPoly, dtmGrid: negGrid })
     expect(negSpec.baseDatumY).toBeCloseTo(-6, 2)
+
+    // Round 2: partial-NaN rotated swath is infilled cleanly (no 0m cliff) and passes SurfacesSiteGradeNode Zod schema
+    const swathWithCornerNaN: SiteGradeDtmGrid = {
+      minX: 0,
+      minZ: 0,
+      stepM: 1,
+      nx: 3,
+      nz: 3,
+      elevationsRelM: [15, 15, 15, 15, 15, 15, 15, 15, Number.NaN],
+    }
+    const hydratedSpec = buildSiteGradeFromUsgsDtm({ polygon: quadPoly, dtmGrid: swathWithCornerNaN })
+    expect(hydratedSpec.dtmGrid).toBeDefined()
+    expect(sampleSiteGradeElevation(hydratedSpec, 2, 2)).toBeCloseTo(15, 3)
+    expect(() =>
+      SurfacesSiteGradeNode.parse({
+        name: 'Infilled Swath',
+        polygon: quadPoly,
+        dtmGrid: hydratedSpec.dtmGrid,
+      }),
+    ).not.toThrow()
   })
 })
