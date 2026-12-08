@@ -215,7 +215,11 @@ function sanitizeDtmGridForSpec(grid: SiteGradeDtmGrid): SiteGradeDtmGrid {
       hasNonFinite = true
     }
   }
-  if (!hasNonFinite && grid.elevationsRelM.length === count) {
+  const hasBadOptionalMeta =
+    (grid.datumElevM !== undefined && !Number.isFinite(grid.datumElevM)) ||
+    (grid.minRelM !== undefined && !Number.isFinite(grid.minRelM)) ||
+    (grid.maxRelM !== undefined && !Number.isFinite(grid.maxRelM))
+  if (!hasNonFinite && !hasBadOptionalMeta && grid.elevationsRelM.length === count) {
     return grid
   }
   if (hasNonFinite) {
@@ -252,7 +256,14 @@ function sanitizeDtmGridForSpec(grid: SiteGradeDtmGrid): SiteGradeDtmGrid {
       vals[i] = Number.isFinite(filled[i]) ? filled[i]! : 0
     }
   }
-  return { ...grid, elevationsRelM: vals }
+  const { datumElevM, minRelM, maxRelM, ...rest } = grid
+  return {
+    ...rest,
+    ...(typeof datumElevM === 'number' && Number.isFinite(datumElevM) ? { datumElevM } : {}),
+    ...(typeof minRelM === 'number' && Number.isFinite(minRelM) ? { minRelM } : {}),
+    ...(typeof maxRelM === 'number' && Number.isFinite(maxRelM) ? { maxRelM } : {}),
+    elevationsRelM: vals,
+  }
 }
 
 /**
